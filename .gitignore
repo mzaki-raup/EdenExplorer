@@ -27,3 +27,4 @@ logo
 /release/
 # Written by scripts/next-release.ps1 during a release
 /notes.md
+/mynotes
