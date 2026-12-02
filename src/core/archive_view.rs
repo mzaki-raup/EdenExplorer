@@ -342,5 +342,14 @@ mod tests {
         names.sort();
         assert_eq!(names, vec![("a.txt".into(), false), ("deep".into(), true)]);
         let _ = std::fs::remove_dir_all(&dir);
+        // Only what this test extracted: `clean_temp` would also take
+        // whatever a running copy of the app has open from an archive.
+        for extracted in [&opened, &one] {
+            let own = extracted.strip_prefix(temp_root()).ok().and_then(|p| p.components().next());
+            if let Some(own) = own {
+                let _ = std::fs::remove_dir_all(temp_root().join(own));
+            }
+        }
+        let _ = std::fs::remove_dir(temp_root());
     }
 }

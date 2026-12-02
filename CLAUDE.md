@@ -2773,15 +2773,33 @@ PowerShell process) rather than the app's own code - if you're using the
 - **`D:\Temp` is the whole machine's temp folder, not this project's** - it
   holds thousands of other tools' folders and other projects' agent files
   (`ann92-*`, `app74-*`, ...), so anything cleaned there is cleaned by exact,
-  known name. What this project leaves in it: `eden_undo_test_*` (from
-  `undo_redo_safety_tests`, whose `scratch()` helper empties its folder at
-  the *start* of a test and never removes it at the end, so every
-  `cargo test` puts them back), and whatever `eden_*_<pid>` folders a test
-  run was killed before removing. `find <exact paths> -depth -type d -empty
-  -delete` is the safe way to clear them: it cannot remove a folder that
-  turns out to have something in it. `D:\EdenRun` and `D:\EdenDemo` are
+  known name. What this project can leave in it: whatever `eden_*_<pid>` /
+  `eden-*-<pid>` folders a test run was killed before removing (every test
+  that makes one names it with `eden`, so `ls | grep -i eden` finds them
+  all). `find <exact paths> -depth -type d -empty -delete` is the safe way
+  to clear empty ones: it cannot remove a folder that turns out to have
+  something in it. `D:\EdenRun` and `D:\EdenDemo` are
   *not* scratch - they are the screenshot toolkit and its demo data, used
   again at every screenshot refresh.
+- **Two tests left folders in the temp folder on every run, and only one of
+  them was visible from the folder's contents.** `undo_redo_safety_tests`
+  emptied its scratch folder at the *start* of each test and never removed
+  it at the end (five `eden_undo_test_*` folders, noticed during a cleanup).
+  The other was found only by listing the temp folder before and after a
+  full `cargo test` and comparing: `archive_view`'s
+  `paths_inside_archives_split_and_list` calls the real `extract_for_open`,
+  so it wrote into the **app's own** `%TEMP%\EdenExplorer Archives` cache -
+  and because the test's archive path contains the process id, the cache key
+  differed every run and two more folders appeared each time. It went
+  unnoticed on a development machine because the app clears that cache at
+  startup; a CI runner never starts the app, so there it only grows. Two
+  rules: (1) **a test that calls production code writing to a fixed
+  location must clean up what *it* put there, and nothing else** - that
+  test removes its own two folders, not `clean_temp()`, which would delete
+  what a running copy of the app has open from an archive; (2) **to check
+  that tests are tidy, diff the temp listing around a real run** rather than
+  reading each test for a `remove_dir_all` - the leak that reading would
+  have missed was in a helper two calls away from the test.
 - **A scratch image written into `Screenshots/` gets committed with the next
   `git add`.** `Screenshots/m.png` - a two-screenshot montage made to
   compare captures - sat in the repository, referenced by nothing, from the

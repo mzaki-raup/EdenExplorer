@@ -7579,6 +7579,7 @@ mod undo_redo_safety_tests {
         assert!(!MainWindow::undo_target_occupied(&op));
         std::fs::write(&old, "someone else's new file").unwrap();
         assert!(MainWindow::undo_target_occupied(&op));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7588,6 +7589,7 @@ mod undo_redo_safety_tests {
         std::fs::write(&new, "x").unwrap();
         let op = UndoableOperation::Rename { old_path: dir.join("report.txt"), new_path: new };
         assert!(!MainWindow::undo_target_occupied(&op));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7599,6 +7601,7 @@ mod undo_redo_safety_tests {
         let op = UndoableOperation::BulkRename { pairs: vec![(a.clone(), b.clone()), (b, a)] };
         assert!(!MainWindow::undo_target_occupied(&op));
         assert!(!MainWindow::redo_target_occupied(&op));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7616,6 +7619,7 @@ mod undo_redo_safety_tests {
         assert!(!MainWindow::undo_target_occupied(&op));
         std::fs::write(&orig, "new file at the old spot").unwrap();
         assert!(MainWindow::undo_target_occupied(&op));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7634,6 +7638,7 @@ mod undo_redo_safety_tests {
             replaced.insert(dest, Vec::new());
         }
         assert!(!MainWindow::redo_target_occupied(&op));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
