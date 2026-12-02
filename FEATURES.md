@@ -12,9 +12,10 @@
   <li><b>Intuitive navigation</b> with <b>Back / Forward / Up</b> controls and persistent navigation history</li>
   <li><b>Tabbed navigation</b> with independent loading states, tab pinning, and automatic tab restoration</li>
   <li><b>Split-pane Explorer view</b> for browsing two or three locations at once - one full-height pane on the left, one or two stacked on the right</li>
+  <li><b>Single-instance command line</b> - <code>EdenExplorer.exe &lt;folder&gt;</code> opens a tab in the window that is already running</li>
   <li><b>Collapsible sidebar</b> with quick access to common folders and customizable favorites</li>
   <li><b>Native Recycle Bin support</b> with dedicated Explorer integration</li>  
-  <li><b>Smart sidebar</b> with quick access to common folders and customizable favorites</li>
+  <li><b>Ten sidebar sections</b> - Places, Storage, Cloud, Linux, Folders, Favorites, Tags, Saved Searches, Recent, and Network</li>
 </ul>
 
 <h3>Search, Filtering & Sorting</h3>
@@ -38,8 +39,10 @@
   <li><b>Persistent application settings</b> across restarts</li>
   <li><b>Custom folder colors</b> for visual organization</li>
   <li><b>Prebuilt and custom themes</b> with a live preview of every themeable surface</li>
-  <li><b>Show or hide sidebar sections</b> (Favorites, Tags, Saved Searches, Recent, Shared Network)</li>
-  <li><b>Shortcuts page</b> listing every keyboard and mouse shortcut</li>
+  <li><b>Hide or rearrange sidebar sections</b> - all ten, from Settings &gt; Sidebar</li>
+  <li><b>Context menu order</b> - rearrange the sections of the right-click menu</li>
+  <li><b>Mouse wheel speed</b> - follows Windows' lines-per-notch setting, or a separate count for the file list and the terminal pane</li>
+  <li><b>Shortcuts page</b> listing every keyboard and mouse shortcut, most of them rebindable</li>
 </ul>
 
 <h3>Tags & Organization</h3>
@@ -68,8 +71,8 @@
   <li><b>Improved window management</b> with proper maximization bounds and minimum size constraints</li>
   <li><b>Hidden object visibility toggle</b> for showing or hiding hidden files and directories</li>
   <li><b>Dedicated special-folder icons</b> for Desktop, Downloads, Home, Music, Videos, and Documents</li>
-  <li><b>Media Gallery views</b> with small, medium, large, and extra-large thumbnail layouts</li>
-  <li><b>Tabbed navigation</b> with independent loading states</li>
+  <li><b>Media Gallery views</b> with five thumbnail sizes, from extra small to extra large</li>
+  <li><b>Multi-row tab strip</b> that wraps when there are too many tabs to fit comfortably</li>
   <li><b>Tab Groups</b> - save a named set of folders and reopen them all at once; an entry can hold up to three panes, so a split tab reopens as one</li>
   <li><b>Six view layouts</b> - Details, Gallery, Columns, Columns + Preview, Preview, and Details + Preview</li>
   <li><b>Preview pane</b> for images, Markdown with Mermaid diagrams, code, PDF, Office, fonts, archives, audio, and video - following the selection in all three preview layouts, arrow keys included</li>
@@ -79,13 +82,17 @@
   <li><b>Hover previews</b> for images and videos in Details view</li>
   <li><b>Breadcrumb folder menus</b> - the <code>&gt;</code> arrows in the address bar list the folders inside each part, like Explorer (can be turned off in Settings &gt; General)</li>
   <li><b>Terminal pane</b> (<code>Ctrl+`</code>) - Command Prompt, Windows PowerShell, PowerShell 7, Git Bash, Nushell, and WSL (Ubuntu, ...) in session tabs docked under the file view, with colors, scrollback, selection, and Go To Current Folder; loads your PowerShell profile (Oh My Posh), Clink in Command Prompt, and a Nerd Font automatically for prompt icons</li>
+  <li><b>Open Terminal</b> - a terminal window of its own in the current folder, in the program you pick (Command Prompt, Windows PowerShell, PowerShell 7, Git Bash, Nushell, or Windows Terminal automatically), optionally as administrator</li>
+  <li><b>Terminal conveniences</b> - right-click copies a selection or pastes, dragging a selection past the edge scrolls the history, and Shift+click extends it</li>
+  <li><b>SSH shell</b> - an SFTP location can open a real shell on that server beside its files, following the folder you browse</li>
   <li><b>Folders tree in the sidebar</b> - every drive's folders as an expandable tree, like Explorer's navigation pane: it opens down to the folder you're viewing and highlights it, reads subfolders in the background, and accepts dropped files</li>
   <li><b>Filter bar options</b> (<code>Ctrl+Shift+F</code>) - plain text, wildcards (<code>*.jpg; *.png</code>), or a regular expression, Hide Matches, and kind chips (Folders, Images, Documents, Video, Audio, Archives, Code)</li>
   <li><b>Spring-loaded folders</b> - while dragging files, rest on a folder (file list, address bar, or Folders tree) and it opens, so you can drop deeper without letting go</li>
+  <li><b>Drag auto-scroll</b> - a list scrolls while a drag is held near its top or bottom edge, so a folder below the fold is still a drop target</li>
   <li><b>Flat view</b> (<code>Ctrl+Shift+L</code>) - every file in all subfolders as one list, with a Folder column</li>
   <li><b>Git status</b> - the branch in the status bar and M/A/U/D/R/C letters on changed files (ignored files dimmed), read-only and without needing Git installed</li>
   <li><b>Portable tags</b> - tags stored with the files themselves (an NTFS stream, or a hidden file on other drives), so they travel to other folders, drives, and PCs</li>
-  <li><b>Remote locations</b> - SFTP, FTP, FTPS, WebDAV, and S3 in the sidebar, browsed like folders: preview, open, upload, download, rename, delete, and new folders, with passwords in Windows Credential Manager</li>
+  <li><b>Remote locations</b> - SFTP, FTP, FTPS, WebDAV, and S3 in the sidebar, browsed like folders: preview, open, upload, download, rename, delete, and new folders, with passwords in Windows Credential Manager (or sealed under a passphrase beside a portable copy)</li>
   <li><b>More sidebar places</b> - Cloud (OneDrive, Dropbox, Google Drive, iCloud Drive, Box), Linux (WSL distributions), pinned network folders, and Eject for mounted ISOs</li>
   <li><b>WSL layout</b> - inside a WSL distribution, the files on the left and that distribution's shell on the right, which can follow the folder you open</li>
   <li><b>Command palette</b> (<code>Ctrl+Shift+P</code>) - every command, view, toggle, and Settings page, plus favorite and recent folders, with fuzzy search</li>
@@ -99,7 +106,7 @@
 
 <h3>File Operations</h3>
 <ul>
-  <li><b>Context menu operations</b> including cut, copy, paste, rename, and delete</li>
+  <li><b>Context menu operations</b> including cut, copy, paste, rename, delete, and Create Shortcut</li>
   <li><b>Copy Path</b> command with <b>Ctrl+Shift+C</b> keyboard shortcut</li>
   <li><b>Drag and drop files and folders</b> within the Explorer</li>
   <li><b>Drag and drop into breadcrumb folders</b> and directory tabs</li>
@@ -111,7 +118,9 @@
   <li><b>Browse Elasticsearch and OpenSearch like folders</b> - indices are folders, documents are JSON files, listed through the scroll API (read-only)</li>
   <li><b>Browse MongoDB like folders</b> - databases and collections are folders, documents are JSON files with a real Modified date from their ObjectId (read-only)</li>
   <li><b>Browse CouchDB like folders</b> - databases become folders and documents become <code>.json</code> files, pretty-printed in the preview pane (read-only)</li>
-  <li><b>Rearrange network locations</b> - order the protocol groups (SFTP, FTP, FTPS, WebDAV, S3, Redis, Windows shares) and the locations inside each one, from Settings &gt; Network</li>
+  <li><b>Browse Meilisearch, Qdrant, and Apache Solr like folders</b> - indexes, collections, and cores are folders, documents are JSON files, each listed through the server's own cursor (read-only)</li>
+  <li><b>Browse Redis like folders</b> - the keyspace as a folder tree split on <code>:</code>, paged with <code>SCAN</code> (read-only)</li>
+  <li><b>Rearrange network locations</b> - order the protocol groups (Windows shares, SFTP, FTP, FTPS, WebDAV, S3, and each database store) and the locations inside each one, from Settings &gt; Network</li>
   <li><b>Browse SQLite databases like folders</b> - double-click a <code>.db</code>/<code>.sqlite</code> file to list its tables and views with row counts, and open one to page through its rows (read-only; reading a database never writes anything beside it)</li>
   <li><b>Archive previews with VS Code file icons</b> - the preview pane shows an archive's contents as a collapsible tree with Material Icon Theme icons and colors for every file type and named folder</li>
   <li><b>Queued transfers</b> - copies on the same disk run one at a time, with reorder, Cancel, and Pause All / Resume All</li>
@@ -158,17 +167,28 @@
   <li><b>Fast MFT scan</b> of whole NTFS drives, reading the Master File Table directly like WizTree; when the app isn't elevated it asks Windows once and runs only the MFT read in a small elevated helper (optional, Settings &gt; Advanced), with automatic fallback to a parallel folder-by-folder scan</li>
 </ul>
 
+<h3>Updates &amp; Portability</h3>
+<ul>
+  <li><b>In-app updates</b> - checks the forge the copy came from (at most once a day, or on demand from About, Settings &gt; Advanced, or the status bar), then downloads, verifies, installs in place, and restarts</li>
+  <li><b>Verified downloads</b> - an update is checked against the release's published SHA-256 file and never installed without one</li>
+  <li><b>Portable mode</b> - an <code>EdenExplorerData</code> folder next to the exe keeps every setting there, network passwords included (encrypted under a passphrase you choose)</li>
+  <li><b>Import / export</b> - all settings as one JSON file, or just custom commands, Tab Groups, Send To destinations, or themes</li>
+  <li><b>No telemetry</b> - nothing is collected or sent; the only network traffic is what you ask for</li>
+</ul>
+
 <h3>Security</h3>
 <ul>
   <li><b>Safe command substitution</b> - file names can't inject arguments into Custom Context Menu commands</li>
   <li><b>System tools launched by full path</b>, so a look-alike <code>.exe</code> next to the portable app is never run</li>
   <li><b>Size-capped previews</b> that refuse decompression bombs instead of running out of memory</li>
+  <li><b>Read-only database and archive views</b> - browsing a SQLite file, a server store, or an archive never writes to it</li>
+  <li><b>Extraction that cannot escape</b> - archive entries that would land outside the target folder are refused</li>
 </ul>
 
 <h3>Localization</h3>
 <ul>
   <li><b>Multi-language support</b> using i18n</li>
-  <li>English, Indonesian, Japanese, and Simplified/Traditional Chinese language support</li>
+  <li>English, Indonesian, Japanese, and Simplified, Hong Kong, and Traditional Chinese</li>
 </ul>
 
 </td>

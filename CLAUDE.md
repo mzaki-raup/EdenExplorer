@@ -40,8 +40,11 @@ with "Access is denied" if an old instance is still open - stop it first
 `.claude/skills/eden-explorer-ui-test/scripts/build-and-launch.ps1`, which
 does that automatically.
 
-There is no automated test suite - correctness for UI-facing changes is
-verified by actually running the app. See **Verifying a change** below.
+`cargo test` runs about 490 unit tests over the platform-independent logic
+(path models, protocol clients against stand-in servers, persistence
+round-trips, release/version rules) and is the gate CI enforces. There is no
+automated *UI* test - correctness for UI-facing changes is verified by
+actually running the app. See **Verifying a UI change** below.
 
 ## Architecture map
 
@@ -53,12 +56,40 @@ verified by actually running the app. See **Verifying a change** below.
   `%LOCALAPPDATA%\ExplorerEden\`), `drives.rs`, `preview.rs` (text/markdown/
   image/PDF/archive preview payloads), `video.rs`, `context_menu_settings.rs`
   (user-defined custom right-click commands), `tab_groups.rs`, `network.rs`,
-  `portable.rs`, `launch.rs`.
+  `portable.rs`, `launch.rs`. The rest, by feature (`SUMMARY.md` lists every
+  file):
+  - *file operations* - `robocopy.rs` (the copy/move engine), `verify.rs`,
+    `checksum.rs`, `compress.rs`, `extract.rs`, `archive_view.rs`,
+    `spring_load.rs`, `dir_watch.rs`
+  - *remote and databases* - `remote/` (`sftp`, `ftp`, `webdav`, `s3`,
+    `redis`, `couchdb`, `mongodb/`, `elasticsearch`, `meilisearch`,
+    `qdrant`, `solr`, the shared `http_json`, and `credentials`),
+    `sqlite.rs`, `network_groups.rs`, `network_mdns.rs`, `network_wsd.rs`,
+    `portable_secrets.rs`
+  - *terminal* - `terminal.rs`, `terminal_shells.rs`, `ssh_shell.rs`,
+    `wheel.rs`
+  - *disk usage* - `disk_usage*.rs`, `treemap.rs`, `duplicates.rs`,
+    `cleanup.rs`, `ntfs_mft.rs` + `mft_helper.rs`, `drive_bench.rs`, `perf.rs`
+  - *updates* - `release.rs` (pure version/checksum logic) and `update.rs`
+    (fetch, verify, install, restart)
+  - *settings stores* - `app_data.rs` (where data lives; portable mode),
+    `ui_prefs.rs` (JSON - the safe home for a new setting), `keymap.rs`,
+    `toolbar.rs`, `sidebar_sections.rs`, `send_to.rs`,
+    `context_menu_order.rs`, `portable_tags.rs`
+  - *misc* - `git.rs`, `everything.rs`, `filter.rs`, `pattern.rs`,
+    `fuzzy.rs`, `places.rs`, `templates.rs`, `folder_size_cache.rs`
 - `src/gui/windows/mainwindow_imp.rs` - the big one: native Win32 file
   operations (`IFileOperation`/`IShellItem` COM calls for copy/move/delete/
   rename with real Explorer-style progress and confirmation dialogs), and
   the central `match` that handles every `ItemViewerAction` /
-  `ItemViewerContextAction` emitted by the views below.
+  `ItemViewerContextAction` emitted by the views below. Three slices of it
+  live in their own files: `archive_ops.rs`, `remote_ops.rs`,
+  `transfer_ops.rs`.
+- `src/gui/windows/` also holds the self-contained surfaces:
+  `command_palette.rs`, `quick_look.rs`, `terminal_panel.rs`,
+  `performance_ui.rs`, `update_ui.rs`, `network_location.rs`, and the Disk
+  Usage dashboard (`disk_usage_ui.rs` plus `_views`, `_charts`, `_tools`,
+  `_cleanup`).
 - `src/gui/windows/containers/` - the views and their shared state:
   - `itemviewer.rs` - Details/DetailPreview table view (the main file list)
   - `itemviewer_columns.rs` - Miller-columns (Finder-style) view
@@ -68,13 +99,16 @@ verified by actually running the app. See **Verifying a change** below.
   - `itemviewer_helper.rs` - shared logic used by multiple views: column
     layout/auto-fit/reordering, rename-gesture state machine, context
     menus, keyboard shortcut handling
-  - `itemviewer_navbar.rs`, `sidebar.rs`, `tabs.rs`, `tags.rs`, `topbar.rs`
+  - `itemviewer_navbar.rs`, `sidebar.rs`, `folder_tree.rs`, `tabs.rs`,
+    `tags.rs`, `topbar.rs`, `notifications.rs`, `bulk_rename.rs`,
+    `sqlite_ui.rs` (the SQLite table/row view)
   - `enums.rs` / `structs.rs` - the shared `ItemViewerAction`/
     `ItemViewerContextAction` vocabulary and per-view state structs
     (`ExplorerState`, column state, etc.)
-- `src/gui/windows/settings.rs` + `*_ui.rs` - the Settings window's pages
-  (General, Behavior, Appearance, Favorites, Custom Context Menu, Tab
-  Groups, Tags, Advanced).
+- `src/gui/windows/settings.rs` + `*_ui.rs` - the Settings window's fifteen
+  pages (General, Behavior, Startup & Window, Appearance, Sidebar, Toolbar,
+  Favorites, Context Menu, Context Menu Order, Send To, Tab Groups, Tags,
+  Network, Shortcuts, Advanced - `SettingsCategory` is the source of truth).
 - `src/gui/i18n.rs` + `locales/<lang>/main.ftl` - Fluent-based i18n; see
   **i18n** below before adding any user-facing string.
 - `src/gui/windows/windowsoverrides.rs` - low-level window-mode/DWM/
@@ -2714,6 +2748,57 @@ PowerShell process) rather than the app's own code - if you're using the
   run `git status` and treat every modified file that is not yours as a
   reason to pick a different command.
 
+- **Six weeks of shipping left four documents describing a different
+  program, and the cause each time was a fact copied out of the code into
+  prose.** Found in one audit (2026-12-02, at v1.23.0): `SUMMARY.md` gave
+  the version as 0.28.0 and named a `.releaserc.json` that had been deleted;
+  `PRD.md` (0.27.0) still listed the command palette, rebindable shortcuts
+  and an operation queue as *proposed*, and did not mention the terminal,
+  disk usage, remote locations, archives or databases at all; `ROADMAP.md`
+  had the update check unticked; `CHECKLIST.md` carried `Pending` rows for
+  three shipped features and an `In-Progress` release pipeline that had
+  published some forty releases; and the README said the Gallery has four
+  thumbnail sizes when `GalleryThumbnailSize` has five. The README was
+  otherwise accurate, because it is the one file every feature commit
+  touches - the others are only reached when someone remembers them. Three
+  habits that would have prevented all of it: (1) **never write the version
+  into prose as a bare fact** - the release pipeline bumps `Cargo.toml` and
+  `Cargo.lock` and nothing else, so say "at last review" or point at
+  `Cargo.toml`; (2) **when a feature ships, grep every other `.md` for its
+  name** - a hit in a `Pending`, `[ ]` or *Proposed* list is a line to
+  change in the same commit; (3) **check a count against the enum, not
+  against another document** (`SettingsCategory`, `SidebarSection::ALL`,
+  `NetworkGroup::ALL`, `GalleryThumbnailSize`) - two documents agreeing only
+  proves one was copied from the other.
+- **`D:\Temp` is the whole machine's temp folder, not this project's** - it
+  holds thousands of other tools' folders and other projects' agent files
+  (`ann92-*`, `app74-*`, ...), so anything cleaned there is cleaned by exact,
+  known name. What this project leaves in it: `eden_undo_test_*` (from
+  `undo_redo_safety_tests`, whose `scratch()` helper empties its folder at
+  the *start* of a test and never removes it at the end, so every
+  `cargo test` puts them back), and whatever `eden_*_<pid>` folders a test
+  run was killed before removing. `find <exact paths> -depth -type d -empty
+  -delete` is the safe way to clear them: it cannot remove a folder that
+  turns out to have something in it. `D:\EdenRun` and `D:\EdenDemo` are
+  *not* scratch - they are the screenshot toolkit and its demo data, used
+  again at every screenshot refresh.
+- **A scratch image written into `Screenshots/` gets committed with the next
+  `git add`.** `Screenshots/m.png` - a two-screenshot montage made to
+  compare captures - sat in the repository, referenced by nothing, from the
+  CI/CD commit until the audit above. Intermediate images belong in the
+  session scratchpad; before committing, `git status` should show no file
+  whose name is not one of the numbered screenshots.
+- **A multi-file edit script that saves each file as it goes leaves the job
+  half done when a later replacement fails.** The audit's own script
+  asserted every search string matched exactly once (good - a silent
+  non-match is how a doc edit gets lost) but saved README, PRD and SUMMARY
+  before the FEATURES step threw, so a plain re-run would then have failed
+  on the first three. The cause of the throw is worth knowing too: half the
+  `.md` files in this working tree are CRLF and half are LF, so a
+  multi-line search string written with `\n` matches in one and not the
+  next. Normalise line endings on load (and restore them on save), and do
+  every replacement in memory before writing anything.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
@@ -2765,7 +2850,7 @@ assume. `C:\Apps\gitea-runner\make-global.ps1` is what collapsed them.
 
 ### Checks
 
-- `cargo test` - the real gate. 300+ tests, all platform-independent logic.
+- `cargo test` - the real gate. About 490 tests, all platform-independent logic.
 - `cargo clippy --release --all-targets --locked` - **without** `-D warnings`.
   This codebase currently carries ~300 clippy warnings; denying them would fail
   every run. Real compile errors still fail. Don't add `-D warnings` without

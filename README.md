@@ -184,7 +184,7 @@ anything still planned is in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Description |
 |---|---|
-| **Six view layouts** | **Details** (table), **Gallery** (thumbnail grid, four sizes), **Columns** (macOS Finder-style browser), **Column + Preview**, **Preview** (list beside content), and **Details + Preview** |
+| **Six view layouts** | **Details** (table), **Gallery** (thumbnail grid, five sizes from extra small to extra large), **Columns** (macOS Finder-style browser), **Column + Preview**, **Preview** (list beside content), and **Details + Preview** |
 | **Columns** | Sort, resize, reorder, show/hide, size-to-fit (one or all); multi-column sorting with `Shift+Click` to add and `Ctrl+Click` to remove; layout persists per folder and across sessions |
 | **Per-folder memory** | Each folder remembers its own view mode, sort and columns, compared against *your* defaults rather than the built-in ones |
 | **Status bar** | File, folder and total item counts, total size (including scanned subfolders), free space on the drive, the active filter with its match count, and Git branch and change count inside a repository |
@@ -276,7 +276,7 @@ anything still planned is in [ROADMAP.md](ROADMAP.md).
 | **Network discovery** | Automatically finds computers advertising shares via NetBIOS, mDNS and WS-Discovery |
 | **Remote protocols** | **SFTP**, **FTP**, **FTPS**, **WebDAV**, **S3**-compatible object storage, **Redis**, **CouchDB**, **MongoDB**, **Elasticsearch**/**OpenSearch**, **Meilisearch**, **Qdrant** and **Apache Solr**, added from the sidebar or the Network settings page and browsed like ordinary folders |
 | **Credentials** | Passwords and keys go to Windows Credential Manager, never into a settings file |
-| **Your own order** | Settings > Network arranges both levels: move a whole protocol group (Windows shares, SFTP, FTP, FTPS, WebDAV, S3, Redis) up or down, and move individual locations within their group. The sidebar follows immediately, and a protocol added in a later release appears at the end rather than disturbing the arrangement you already have |
+| **Your own order** | Settings > Network arranges both levels: move a whole protocol group (Windows shares, SFTP, FTP, FTPS, WebDAV, S3, and each database store) up or down, and move individual locations within their group. The sidebar follows immediately, and a protocol added in a later release appears at the end rather than disturbing the arrangement you already have |
 | **SSH shell** | Tick *Open an SSH shell beside the files* on an SFTP location and the view splits in two: files on the left, a real shell on that server on the right, which follows you as you browse |
 
 ### Terminal and Developer Tools
@@ -625,6 +625,7 @@ The full list, including mouse shortcuts, is also available in the app under **S
 - Ctrl+Z - Undo the last rename/move/copy
 - Ctrl+Y (Ctrl+Shift+Z) - Redo
 - Ctrl+K - Show/hide the Performance panel
+- Ctrl+A - Select all
 - Ctrl+I - Invert selection
 - Ctrl+Shift+S - Select by pattern (wildcards such as `*.jpg; *.png`)
 - Ctrl+Shift+F - Filter bar: type to filter (text, wildcards, or regex), hide matches, or show only one kind of item

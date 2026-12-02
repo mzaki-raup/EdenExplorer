@@ -4,43 +4,46 @@
 EdenExplorer is an open-source, high-performance file manager for Windows 10/11, built in Rust with [egui](https://github.com/emilk/egui/) (immediate-mode GUI). It's positioned as a fast, modern, FOSS alternative to Windows File Explorer, using direct NT-level filesystem APIs for performance instead of relying on higher-level Windows shell abstractions.
 
 - **License:** MIT
-- **Current version:** 0.28.0 (`Cargo.toml`) — bumped automatically by the release pipeline
+- **Current version:** 1.23.0 when this file was last reviewed — `Cargo.toml` is authoritative, and is bumped automatically by the release pipeline, never by hand
 - **Status:** Public alpha, actively developed
+- **Size:** about 109,000 lines of Rust across 155 source files, with 490+ unit tests (`cargo test`)
 - **Repo owner:** mtucciarone/EdenExplorer (upstream); this fork lives on a self-hosted Forgejo instance (`git.zacx.net/owner/eden-explorer`) and is published on GitHub as `mzaki-raup/EdenExplorer`
 
 ## Core technology
 - **Language:** Rust (edition 2024)
-- **GUI:** egui / eframe 0.35, egui_extras, egui-phosphor (icon set)
-- **Windows integration:** `windows` crate (0.62) with extensive Win32 feature set (Shell, filesystem, registry, DWM/GDI, portable devices, DirectWrite, globalization, etc.), plus `ntapi` for direct NT-level filesystem access
-- **Concurrency:** `rayon` (parallelism), `crossbeam-channel` (async/background communication), `num_cpus`
-- **Persistence:** `bincode` / `postcard` (binary settings cache), `serde` / `serde_json`
+- **GUI:** egui / eframe 0.35, egui_extras, egui-phosphor (icon set), plus VS Code's Material Icon Theme for archive previews
+- **Windows integration:** `windows` crate (0.62) with an extensive Win32 feature set (Shell, filesystem, registry, DWM/GDI, portable devices, DirectWrite, Credential Manager, Media Foundation, PDF rendering, etc.), plus `ntapi` for direct NT-level filesystem access
+- **Concurrency:** `rayon` (parallelism), `crossbeam-channel` (background communication), `tokio` (current-thread runtime, only for SSH/SFTP)
+- **Persistence:** `postcard` (binary settings files, with `bincode` kept for migrating old ones), `serde` / `serde_json`
+- **Terminal:** `alacritty_terminal` (grid, parser, pseudo console) drawn by the app's own egui renderer
+- **Remote protocols:** `russh` / `russh-sftp` (SFTP and SSH shells), `suppaftp` (FTP/FTPS), `ureq` with native TLS (WebDAV, S3, the update check, and every HTTP/JSON store); Redis and MongoDB are spoken with hand-written clients
+- **Databases and archives:** `rusqlite` (bundled SQLite, read-only), `zip`, `sevenz-rust2`, `flate2`, `bzip2`, `lzma-rust2`
+- **Previews:** `image`, `resvg`, `syntect`, `pulldown-cmark`, `pdf-extract`, `quick-xml`, `ttf-parser` / `ab_glyph`
+- **Other:** `gix` (read-only Git status), `everything-ipc` (voidtools Everything), `regex`, `argon2` + `aes-gcm` (portable secrets), `sha2` / `sha1` / `md-5` / `crc32fast` (checksums), `rfd` (native dialogs), `chrono`, `dirs`
 - **i18n:** `fluent` + `fluent-bundle` + `unic-langid`, with embedded locale assets via `rust-embed` and OS locale detection via `sys-locale`
-- **Other:** `image` (thumbnails/icons), `rfd` (native dialogs), `lru` (caching), `chrono`, `dirs`, `rand`
 
 ## Project layout (`src/`)
-- **`main.rs` / `build.rs`** — entry point and Windows resource/icon build script (`winres`)
-- **`core/`** — non-UI logic:
-  - `drives.rs` — drive enumeration/detection (including raw/unmounted drives)
-  - `fs.rs` — filesystem operations, tag/search sentinel-path encoding
-  - `sqlite.rs` — read-only SQLite access (tables/views, paged rows) behind a path model like `archive_view`'s
-  - `indexer.rs` — settings/tags/favorites/tab-groups/custom-themes persistence
-  - `launch.rs` — launching files/programs, `shell:`/CLSID resolution
-  - `portable.rs` — portable device support (iPhone, Android, etc.)
-  - `portable_secrets.rs` — network-location passwords carried with a portable copy, sealed with AES-256-GCM under an Argon2id key derived from a user passphrase
-  - `network.rs` / `network_mdns.rs` / `network_wsd.rs` — SMB share browsing, mDNS and WS-Discovery device discovery
-  - `remote/http_json.rs` — the authenticated-request, status-mapping and document-as-file plumbing shared by CouchDB, Elasticsearch, Meilisearch, Qdrant and Solr
-  - `everything.rs` — voidtools Everything + built-in filesystem search engines
-  - `preview.rs` / `video.rs` / `audio.rs` / `mermaid.rs` / `syntax_highlight.rs` — preview-pane content rendering
-  - `checksum.rs` / `compress.rs` / `robocopy.rs` — checksums, zip compression, paste/move copy engine
-  - `context_menu_settings.rs` / `tab_groups.rs` / `send_to.rs` — user-defined custom context-menu commands, saved tab groups, and Send To destination groups
-  - `utils/` — clipboard, colors, dialogs, file helpers, fonts, sorting, tabs, text, thumbnails, widgets
+- **`main.rs` / `build.rs`** — entry point (single-instance handling, CLI paths, window restore) and the Windows resource/icon build script (`winres`)
+- **`core/`** — logic with no egui dependency:
+  - **Listing and navigation:** `fs.rs` (NT-level listing, `FileItem`, search matching), `drives.rs`, `places.rs` (cloud folders, WSL distributions, mounted images), `portable.rs` (iPhone/Android/MTP devices), `dir_watch.rs` (folder change notifications), `folder_size_cache.rs`, `filter.rs` / `pattern.rs` / `fuzzy.rs`, `git.rs`, `launch.rs` (CLI and `shell:`/CLSID resolution), `system_paths.rs`
+  - **File operations:** `robocopy.rs` (the copy/move engine), `verify.rs` (verify after copy), `checksum.rs`, `compress.rs`, `extract.rs`, `archive_view.rs` (browse an archive like a folder), `spring_load.rs`, `templates.rs` (New File), `shortcuts.rs` (`.lnk` creation)
+  - **Preview:** `preview.rs`, `video.rs`, `audio.rs`, `mermaid.rs`, `syntax_highlight.rs`, `material_icons.rs` (+ generated `material_icons_data.rs`)
+  - **Disk usage:** `disk_usage.rs`, `disk_usage_stats.rs`, `disk_usage_export.rs`, `disk_usage_snapshot.rs`, `treemap.rs`, `duplicates.rs`, `cleanup.rs`, `ntfs_mft.rs` + `mft_helper.rs` (fast MFT scan, elevated helper), `drive_bench.rs`, `perf.rs`
+  - **Network and remote:** `network.rs` / `network_mdns.rs` / `network_wsd.rs` (SMB browsing and discovery), `network_groups.rs` (sidebar ordering), and `remote/` — `sftp.rs`, `ftp.rs`, `webdav.rs`, `s3.rs`, `redis.rs`, `couchdb.rs`, `mongodb/` (OP_MSG, BSON, SCRAM-SHA-256), `elasticsearch.rs`, `meilisearch.rs`, `qdrant.rs`, `solr.rs`, the shared `http_json.rs`, and `credentials.rs` (Windows Credential Manager)
+  - **Databases:** `sqlite.rs` — read-only SQLite access (tables/views, paged rows)
+  - **Terminal:** `terminal.rs`, `terminal_shells.rs` (finding installed shells), `ssh_shell.rs` (a shell on an SFTP server), `wheel.rs` (lines per wheel notch)
+  - **Search:** `everything.rs` — voidtools Everything plus the built-in engine
+  - **Settings and persistence:** `indexer.rs` (settings, tags, favorites, session — one small file each), `app_data.rs` (where data lives, including portable mode), `ui_prefs.rs`, `sidebar_sections.rs`, `tab_groups.rs`, `send_to.rs`, `context_menu_settings.rs`, `context_menu_order.rs`, `toolbar.rs`, `keymap.rs`, `portable_tags.rs`, `portable_secrets.rs`
+  - **Updates:** `release.rs` (which published release is newer, checksum parsing) and `update.rs` (download, verify, install in place, restart)
+  - **`utils/`** — clipboard, colors, dialogs, file helpers, fonts, sorting, tabs, text, thumbnails, widgets
 - **`gui/`** — UI layer:
-  - `mod.rs`, `theme.rs`, `icons.rs`, `i18n.rs`, `utils.rs`, `dragdrop.rs`
-  - `windows/` — application windows/panels: main window (+ impl split), navigation, settings (including the Network page where network locations are added/edited), about, theme customization, drag-and-drop, shell context menu, Windows-specific overrides
-  - `windows/containers/` — explorer view, item viewer (+ gallery/navbar/helper variants), sidebar, tabs, tags, topbar, shared structs/enums
-- **`locales/`** — translation files (English, Indonesian, Japanese, multiple Chinese variants)
-- **`scripts/`, `logo/`** — build/release helper scripts and branding assets
-- **`.releaserc.json`** — semantic-release configuration for automated releases
+  - `mod.rs`, `theme.rs`, `icons.rs`, `material_icons.rs`, `i18n.rs`, `utils.rs`, `dragdrop.rs`
+  - `windows/` — the main window (`mainwindow.rs` + `mainwindow_imp.rs`, with `archive_ops.rs`, `remote_ops.rs`, `transfer_ops.rs` split out), `navigation.rs`, `command_palette.rs`, `quick_look.rs`, `terminal_panel.rs`, `performance_ui.rs`, `update_ui.rs`, `about.rs`, the Disk Usage dashboard (`disk_usage_ui.rs`, `_views`, `_charts`, `_tools`, `_cleanup`), `network_location.rs`, `shell_context_menu.rs`, `windowsoverrides.rs` (window chrome, DWM, DPI), and the Settings pages (`settings.rs`, `customizetheme.rs`, `sidebar_ui.rs`, `toolbar_ui.rs`, `favorites_ui.rs`, `context_menu_settings_ui.rs`, `context_menu_order_ui.rs`, `send_to_ui.rs`, `tab_groups_ui.rs`, `network_ui.rs`, `shortcuts_ui.rs`, `icon_picker_ui.rs`)
+  - `windows/containers/` — explorer view, item viewer (Details, Columns, Gallery, Preview + shared helper and navbar), `sqlite_ui.rs`, `folder_tree.rs`, `bulk_rename.rs`, `notifications.rs`, sidebar, tabs, tags, topbar, shared structs/enums
+- **`locales/`** — Fluent translation files for six locales (`en-US`, `id-ID`, `ja-JP`, `zh-CN`, `zh-HK`, `zh-TW`)
+- **`scripts/`** — release helpers (`next-release.ps1`, `update-version.ps1`, `build-and-package.ps1`, `sync-from-github.ps1`) and `gen_material_icons.py`
+- **`.forgejo/workflows/`, `.github/workflows/`** — CI and release pipelines for the two forges
+- **`Screenshots/`** — 103 numbered feature screenshots and 19 GIFs, indexed by `Screenshots/README.md`
 - **`.claude/skills/`** — project skills capturing reusable project knowledge:
   `eden-explorer-ui-test` (build/launch/drive the app for live verification),
   `egui-patterns-reference` (documented egui techniques used here),
@@ -48,68 +51,76 @@ EdenExplorer is an open-source, high-performance file manager for Windows 10/11,
   `i18n-sync-check` (locale-parity checker script)
 
 ## Project documentation
-- **`README.md`** — public-facing overview, feature list, roadmap, build/debug instructions, keyboard shortcuts
-- **`FEATURES.md`** — day-by-day log of recently added features and fixes (rolling, most recent days only - the full list always lives in `README.md`)
-- **`PRD.md`** — product requirements: positioning, personas, principles, capability inventory, known gaps, planned and proposed enhancements, open questions
+- **`README.md`** — public-facing overview, the full feature tables, the complete development changelog, keyboard shortcuts, the Bulk Rename guide, updating, building, and the release/CI rules
+- **`FEATURES.md`** — the feature list as a two-column HTML block (a condensed copy of the README's tables)
+- **`ROADMAP.md`** — ideas gathered from other file managers, with what has shipped ticked off
+- **`PRD.md`** — product requirements: positioning, personas, principles, capability inventory, known gaps, proposed enhancements, open questions
 - **`CHECKLIST.md`** — phase-by-phase delivery tracking (`Completed` / `In-Progress` / `Pending`)
-- **`CLAUDE.md`** — engineering guide: architecture map, conventions, safety rules, recorded mistakes, operational instructions
+- **`CLAUDE.md`** — engineering guide: architecture map, conventions, safety rules, recorded mistakes, release workflow, operational instructions
 - **`SUMMARY.md`** — this file
 - **`SECURITY.md`** — security policy
+- **`PULL_REQUEST_DESCRIPTIONS.md`, `PULL_REQUEST_DESCRIPTIONS_v2.md`** — historical descriptions written for upstream pull requests; not maintained
 
 ## Key features
-- Root-level drive view on startup with detailed storage info
-- Asynchronous/streaming directory scanning that doesn't block the UI
-- Tabbed browsing with pinned tabs, independent loading states, and full navigation history (back/forward/up)
-- Up to three panes per tab (one full-height pane in the left column, one or two stacked in the right), each with its own folder, layout, sort, selection and history; the arrow keys move the selection in the active pane only, and a three-pane tab is restored on the next launch
-- The mouse wheel follows Windows' lines-per-notch setting by default (previously a fixed, fast distance that ignored it); Settings > Behavior can instead set separate counts for the file list and the terminal pane
-- Lists scroll while a drag is held at their top or bottom edge (Details, Detail+Preview and Gallery), so a folder that was off screen when the drag began is still a drop target - combines with spring-loaded folders
-- Real-time fuzzy search/filtering with cached indices
-- Sidebar with favorites (drag-and-drop reorderable) and quick access
-- Dark/light themes with a full custom color palette editor (hex/RGB/HSL input), layout options (row density, sidebar width), and twelve prebuilt two-color presets (an accent plus a color-theory-contrasted secondary that drives the toolbar icon row, all buttons, and dialog accents); user-created custom themes now save/restore your *entire* edited palette (not just the accent/secondary pair), so reselecting one - even after restarting - brings back every color you'd customized; nearly every UI surface is genuinely palette-driven and editable - sidebar, status bar, address bar, search box, toolbar (including a unified hover color/background across every toolbar icon, view-layout icons included), preview pane, Settings sidebar selected-item text/icon, the navigation toast, and notifications (including semantic green/yellow/red status colors), plus primary-button text and a real disabled-button color pair; a live "Live Preview" panel in Settings → Appearance mocks up every themed surface as you edit, including an interactive row you can hover to see the real hover colors; consistently-styled dialogs (Checksums, Paste Conflict, Bulk Rename) and a themed Tags settings page; clearly visible borders, leading search icons, inline close buttons, and auto-focus on the item-viewer filter box, the navbar search box, and the preview pane's Find bar
-- Tagging system for files/folders with tag-colored views, plus custom folder colors
-- Gallery/thumbnail view (small to extra-large) for media
-- Context menu operations (cut/copy/paste/rename/delete), optional native Windows shell context menu integration
-- Drag-and-drop both within the app and to/from native Windows (Explorer, Desktop, other apps)
-- Meilisearch, Qdrant and Apache Solr browsed like folders: indexes/collections/cores are folders, documents are JSON files, read-only - sharing one `core::remote::http_json` layer with CouchDB and Elasticsearch
-- Elasticsearch/OpenSearch browsed like folders: indices are folders, documents are JSON files, scroll-paged, read-only
-- MongoDB browsed like folders: database, collection, document - hand-rolled OP_MSG/BSON with SCRAM-SHA-256, read-only
-- CouchDB browsed like folders: databases are folders, documents are JSON files, read-only
-- SQLite databases browsed like folders: tables and views with row counts, paged row grids, strictly read-only
-- Spring-loaded folders: resting on a folder mid-drag opens it, and releasing anywhere in what opened drops there - so one gesture can descend several levels, including into a folder that is empty
-- Paste/drag-and-drop name-collision handling: a themed Replace / Skip Existing / Rename dialog (both flows share the same conflict-check + robocopy pipeline), with safe auto-numbered renaming that never overwrites the original file mid-operation
-- Compress to zip: a context-menu entry that archives the selection in the background (named after the single item, or the shared parent folder for a multi-selection; never overwrites an existing zip of the same name)
-- Recent locations: a sidebar section tracking the most-recently-visited real folders (capped at 20, excludes anything already in Favorites), recorded from the single choke point every navigation already passes through to load a directory
-- Global search (search icon / Ctrl+F in the navigation bar) with a recursive "This folder" / "Everywhere" scope toggle, powered by voidtools Everything (with automatic fallback to a built-in filesystem search when Everything isn't installed/running, also user-selectable in Settings) - results open as a normal tab compatible with every view mode and show each match's source folder; both engines support `*`/`?` wildcard queries, plain keyword matching, and `key:value` filter syntax (`ext:pdf`, `size:>10mb`, `modified:today`, etc.), discoverable via an info icon next to the search box
-- Saved Searches: a dedicated sidebar section (separate from Favorites/Tags) for one-click-saved queries + scope, reopened via the same search-tab mechanism a live search uses; capped at 50, renamable/deletable via right-click
-- Content search: `content:<word>` filter (folder-scoped only) alongside `ext:`/`size:`/`modified:` - a streamed, text-only line scan for the built-in engine, or Everything's own native `content:` keyword (requires Content Indexing enabled in Everything itself)
-- Shared Network device discovery via legacy SMB/NetBIOS browsing, an active subnet sweep, and (new) hand-rolled mDNS + WS-Discovery queries - each candidate device is still verified over SMB before it's shown, so every entry is guaranteed browsable
-- Portable device support and raw/unmounted drive (ISO, Linux partition) detection
-- Native Recycle Bin support
-- Multi-language UI (English, Indonesian, Japanese, Chinese variants) via Fluent i18n
-- Persistent settings via an efficient binary cache; column sort/view state persists per directory
-- Rich keyboard shortcut set (tab management, navigation, rename, properties, refresh, etc.)
-- Open Terminal opens a window of its own in the current folder, in whichever shell Settings > Behavior > Terminal Program names (Automatic = Windows Terminal when installed), optionally elevated (Open Terminal As Administrator, one UAC prompt per launch)
-- Built-in terminal pane docked under (or beside) the file view, offering every shell installed on the PC - Command Prompt, Windows PowerShell, PowerShell 7, Git Bash, Nushell, MSYS2/Cygwin, every WSL distribution, and a real SSH shell for a server location. Shells are looked up in the registry's current `PATH` as well as this process's own copy, so one installed while the app was running is still found
-- Six view modes (Details, Detail+Preview, Gallery, Columns, Column+Preview, Preview) with per-directory column layout, fit-to-content, and reordering - and double-clicking a view's empty background goes up a level in every one of them (one shared `ItemViewerAction::NavigateUp` routed through the toolbar's own Up handler, rather than each view computing a parent path)
-- Preview, Details+Preview and Column+Preview follow the selection - clicking, or walking the list with the arrow keys, previews each file as it is reached (and switching into any of them previews whatever was already selected). The column browser gained arrow-key navigation of its own, Enter included
-- Preview pane for text (with syntax highlighting for code files), Markdown (rendered, including highlighted fenced code blocks and native-rendered Mermaid flowchart/sequence diagrams), images, animated GIFs, SVG (rasterized, including gzip-compressed .svgz), video, audio (waveform + transport controls), PDF/Word/EPUB text extraction, and zip/7z archive listings — with selectable text and right-click copy. Video and audio playback never starts or loops on its own - it waits for the user to press play, and stops at the end
-- Delete to Recycle Bin plus an explicit "Delete Permanently" action using the native Windows confirmation
-- Shift+click or Ctrl+click on an already-selected item deselects it (Details, Detail Preview, Gallery); the terminal and SSH shell scroll while a drag-selection is held past their edge, and Shift+click/drag moves the end of a terminal selection
-- Explorer-style click-pause-click inline rename (extension excluded from the selection)
-- Bulk rename: multi-selection "Rename" opens a live-preview dialog (simple find/replace or regex with capture groups, plus `{name}`/`{ext}`/`{n}`/`{n:03}` placeholders), with cross-item and existing-file collision detection blocking the commit until resolved, applied as one batched native operation
-- `shell:` URI / CLSID resolution in the address bar: `shell:ControlPanelFolder`, `shell:Desktop`, `::{GUID}`, etc. resolve through the real Windows shell namespace - filesystem-backed locations navigate in-app, genuinely virtual ones open externally via the shell
-- Undo/Redo (Ctrl+Z/Ctrl+Y/Ctrl+Shift+Z) for Rename, Bulk Rename, Move, and Copy - in-memory only, capped at 50 entries. Replace-resolved conflicts are non-destructive (the overwritten item is recycled, not destroyed) and fully undoable/redoable, re-recycling fresh on each redo so a later undo still has something valid to restore
-- Checksums: a single-file context-menu entry computing CRC32/MD5/SHA-1/SHA-256 in one background-threaded pass, with per-hash copy buttons and a paste-to-verify Compare field that checks a pasted checksum against all four algorithms at once
-- Multi-tagging: an item can belong to more than one tag group at once (the picker is a multi-select toggle list, staying open across picks); a Tags column shows every tag on a row as a colored chip (own smaller font, truncated with an ellipsis if a name doesn't fit) with "+N" overflow; removing a tag from within one specific tag's own view removes it from that tag only, not every tag the item has
-- "Open File Location" context menu entry in the Tag view and Search results (both show items from many different real folders) - opens the item's containing folder in a new tab
-- Custom Context Menu: export/import just your custom right-click commands as a standalone file (a full settings export already includes them too), and an unquoted-path placeholder (`%L`, alongside the existing always-quoted `%1`/`%V`) for commands that want to add their own quoting or none at all
-- Tab Groups: save the currently-open tabs (or any hand-picked set of folders) as a named group in Settings, then reopen the whole set at once - added alongside current tabs or replacing them - from the "+" new-tab button's menu; the same folder can appear more than once in a group on purpose; an entry can also carry a second and a third folder (captured automatically from an already-split tab, or added by hand in Settings - the third row only appears once the second is set, since the third pane splits the second column), so reopening it restores the whole split tab, not just one folder
-- Behavior settings: double-click-empty-space-to-navigate-up, an optional per-row selection-checkbox column, middle-click-to-open-in-new-tab, whether last session's tabs restore on launch, defaults for new tabs' view layout and search scope, and independent toggles for whether starting a file operation auto-opens the notification panel and whether toast popups show at all (the notification bell itself always stays visible)
-- Multi-row tab strip: once tabs no longer fit at a readable width on one row, the strip automatically wraps onto additional rows (shrinking tab width toward a minimum first); the topbar grows to fit however many rows are currently needed
-- Configurable tab gap: an Appearance → Layout setting (0-24px, default 8) controlling the horizontal spacing between tabs, which also feeds into the wrapping math above
+The README's feature tables are the authoritative list. In outline:
 
-## Roadmap (from README)
-Upcoming alpha features: multi-tag AND/OR filtering in the tag view. Detailed status lives in `CHECKLIST.md`; rationale and backlog ideas in `PRD.md`.
+**Browsing**
+- Root-level drive view on startup with detailed storage info; asynchronous/streaming directory scanning that never blocks the UI
+- Tabbed browsing with pinned tabs, a multi-row tab strip, Tab Groups (an entry can hold up to three panes), and full navigation history (back/forward/up) restored across sessions
+- Up to three panes per tab (one full-height pane in the left column, one or two stacked in the right), each with its own folder, layout, sort, selection and history; the arrow keys move the selection in the active pane only, and a three-pane tab is restored on the next launch
+- Breadcrumb address bar with inline editing, `>` folder menus, environment-variable expansion, and `shell:` URI / CLSID resolution through the real Windows shell namespace
+- Sidebar with ten sections (Places, Storage, Cloud, Linux, Folders, Favorites, Tags, Saved Searches, Recent, Network), each of which can be hidden or rearranged in Settings > Sidebar; the Folders section is an expandable drive-and-folder tree
+- Command palette (`Ctrl+Shift+P`), Quick Look (`Space`), Flat view (`Ctrl+Shift+L`), spring-loaded folders, and lists that scroll while a drag is held at their edge
+- The mouse wheel follows Windows' lines-per-notch setting by default; Settings > Behavior can instead set separate counts for the file list and the terminal pane
+- Single-instance CLI: `EdenExplorer.exe <folder>` opens a tab in the running window
+
+**Views**
+- Six view layouts (Details, Gallery, Columns, Column + Preview, Preview, Details + Preview) with per-folder view memory, column fit-to-content and reordering, multi-column sorting; double-clicking a view's empty background goes up a level in every one of them
+- Preview, Details + Preview and Column + Preview follow the selection — clicking, or walking the list with the arrow keys, previews each file as it is reached
+- Status bar with item counts, selection size, free space, the active filter, Git branch, and the running version
+
+**File operations**
+- Cut/copy/paste/rename/delete through `IFileOperation` (real Explorer progress and confirmations), Recycle Bin browsing and restore, and an explicit Delete Permanently
+- Copy/move through `robocopy` with live progress, pause/resume, queued transfers per disk, optional verify-after-copy, and a themed conflict dialog (Replace / Skip / Keep Both, Apply To All, Replace Only If Newer / Larger) that never overwrites the original mid-operation
+- Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) for Rename, Bulk Rename, Move and Copy — in-memory, capped at 50 entries; a Replace is non-destructive (the overwritten item is recycled) and fully undoable
+- Bulk Rename with live preview (find/replace or regex, placeholders, collision detection), Explorer-style click-pause-click inline rename
+- Checksums (CRC32/MD5/SHA-1/SHA-256 with paste-to-verify), Compress to zip, Create Shortcut, Send To groups, New File templates
+- Selection tools: Invert, Select By Pattern, an optional checkbox column, Shift/Ctrl+click to deselect
+- Drag and drop within and between panes, onto breadcrumbs/tabs/sidebar folders, and to/from native Windows applications
+
+**Search**
+- Global search (`Ctrl+F`) with a "This folder" / "Everywhere" scope, powered by voidtools Everything with a built-in fallback; both accept wildcards and `ext:` / `size:` / `modified:` / `content:` filters
+- Saved Searches in the sidebar; type-to-filter with wildcards, regex, Hide Matches and kind chips
+
+**Preview**
+- Text with syntax highlighting, Markdown (including natively rendered Mermaid diagrams), images, SVG, animated GIFs with frame controls, video and audio (never auto-playing), PDF/Office/EPUB, fonts, and archive listings as an icon tree — with selectable text, right-click copy and Find in preview
+
+**Archives and databases**
+- Extract zip, 7z, tar and the common compressed variants natively (rar, ISO and CAB through 7-Zip), and browse archives like read-only folders
+- SQLite files open as folders of tables and views with paged row grids, strictly read-only (a read leaves the database's folder byte-identical)
+- Redis, CouchDB, MongoDB, Elasticsearch/OpenSearch, Meilisearch, Qdrant and Apache Solr browsed like folders, read-only: stores are folders, documents are JSON files
+
+**Network**
+- SMB shares by address or from the sidebar, with discovery over NetBIOS, mDNS and WS-Discovery (every device verified over SMB before it is shown)
+- Remote locations — SFTP, FTP, FTPS, WebDAV and S3 — browsed like folders with upload, download, rename, delete and preview; passwords live in Windows Credential Manager, or sealed under a passphrase beside a portable copy
+- Settings > Network adds, edits and reorders locations and protocol groups
+
+**Terminal and developer tools**
+- A terminal pane docked under or beside the file view, offering every installed shell (Command Prompt, Windows PowerShell, PowerShell 7, Git Bash, Nushell, MSYS2/Cygwin, each WSL distribution) and a real SSH shell beside an SFTP location
+- Open Terminal starts a separate terminal window in the current folder, in the program chosen in Settings > Behavior, optionally elevated
+- Read-only Git status: the branch in the status bar and per-file change letters
+
+**Disk usage**
+- Analyze Disk Usage for any folder or drive: size tree, treemap, sunburst, file types, largest files and folders, age breakdown, filters, duplicate finder, snapshots and compare, CSV/HTML/JSON export, Storage Sense-style cleanup, and a fast MFT scan for whole NTFS drives
+- Performance panel (`Ctrl+K`) with live metrics, Benchmark This Folder and Benchmark This Drive
+
+**Customization**
+- Dark/light themes with a full palette editor, twelve presets, custom themes that save the entire palette, and a live preview of every themed surface
+- Fifteen Settings categories, an editable toolbar, rebindable keyboard shortcuts, a custom context menu with its own ordering page, tags with colors and multi-tagging (optionally stored with the files as portable tags), custom folder colors
+- Multi-language UI in six locales; settings export/import as JSON; portable mode keeping all data next to the executable
+
+## Roadmap
+What is still open is in `ROADMAP.md`; the largest remaining items are folder compare and synchronized browsing, workspaces, multi-tag AND/OR filtering in the tag view, and metadata columns. Detailed delivery status lives in `CHECKLIST.md`; rationale in `PRD.md`.
 
 ## Distribution
 Distributed as a standalone Windows executable (no install), published as a release on the

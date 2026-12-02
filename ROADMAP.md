@@ -2,7 +2,9 @@
 
 Ideas for future features, gathered from other file managers (Mac Finder, ForkLift, Path Finder, Nautilus, Dolphin, Thunar, File Pilot, Files App, FileCommander, Directory Opus, QTTabBar, Total Commander, TeraCopy) and disk space analyzers (WinDirStat, RidNacs, WizTree, TreeSize, DaisyDisk, Filelight).
 
-Items marked [x] have been implemented (see the README changelog); the rest aren't scheduled yet. Items already in the app (tabs, split view, tags, bulk rename, previews, checksums, zip, Everything search, custom context menu, undo/redo, Performance panel, ...) are left out.
+Items marked [x] have been implemented (see the README's feature tables and changelog); the rest aren't scheduled yet. Items already in the app before this list was started (tabs, split view, tags, bulk rename, previews, checksums, zip, Everything search, custom context menu, undo/redo, Performance panel, ...) are left out.
+
+*Last reviewed against v1.23.0.*
 
 **Effort:** **S** = a day or two · **M** = about a week · **L** = a larger project
 
@@ -11,7 +13,8 @@ Items marked [x] have been implemented (see the README changelog); the rest aren
 1. ~~**Disk Usage Analyzer**~~ - done: every item in section 1 is implemented.
 2. ~~**Quick Look (Space)** and a **command palette**~~ - done.
 3. ~~**Archive extraction** and **queued transfers with verify-after-copy**~~ - done, along with batch conflict rules.
-4. ~~**Folder compare/sync**~~ - deferred with the other multi-pane work (see Deferred below); editable shortcuts are already done.
+4. ~~**Folder compare/sync**~~ - deferred (see Deferred below); editable shortcuts are already done.
+5. **Next candidates**, all small: Copy To / Move To with recent destinations, Undo for Delete, and Open With….
 
 ---
 
@@ -47,32 +50,36 @@ Items marked [x] have been implemented (see the README changelog); the rest aren
 
 - [x] **Quick Look on Space** (Finder, Files App, QTTabBar): full-size preview pop-up using the existing preview engine, arrow keys move between files (S–M)
 - [x] **Command palette** on Ctrl+Shift+P (File Pilot, Files App, VS Code): every action and setting searchable (M)
-- [ ] **Go To Folder with fuzzy matching** on recently visited folders (Directory Opus, File Pilot, zoxide) (S)
+- [ ] **Go To Folder with fuzzy matching** on recently visited folders (Directory Opus, File Pilot, zoxide) (S) - partly covered: the command palette already fuzzy-matches favorite and recent folders, but there is no dedicated dialog and no memory beyond the 20 Recent entries
 - [x] **Tree view in the sidebar** (Dolphin, Directory Opus, Windows Explorer) (M)
 - [x] **Flat view**: every file in all subfolders as one list (Directory Opus) (S)
 - [x] **Per-folder view memory**: each folder remembers its own view mode, sort, and columns (Finder, Dolphin, Directory Opus) (S)
 - [x] **Filter bar options**: wildcards, regex, "only images/docs" chips, hide matches (Dolphin, Directory Opus) (S)
 - [x] **Spring-loaded folders**: hovering over a folder while dragging opens it (Finder) (S)
 - [x] **More sidebar places**: pinned network locations, cloud folders, WSL distros, mounted ISOs (Nautilus, Dolphin) (S)
-- [ ] **Workspaces / layouts**: save a whole window (tabs, split, sidebar state) and restore it, one step beyond Tab Groups (Directory Opus "Layouts") (M)
+- [ ] **Workspaces / layouts**: save a whole window (tabs, split, sidebar state) and restore it, one step beyond Tab Groups (Directory Opus "Layouts") (M) - Tab Groups now capture up to three panes per entry, but not view mode, sort, or sidebar state
 - [x] **Breadcrumb dropdowns** on the `>` arrows listing sibling folders (Explorer, Path Finder) (S)
 - [x] **Customizable toolbar**: add, remove, and reorder buttons (Directory Opus, QTTabBar) (M)
+- [x] **A third pane**: one full-height pane on the left, two stacked on the right, each independent (Directory Opus, Total Commander) (M)
+- [x] **Rearrangeable sidebar**: hide or reorder all ten sections, and order network protocol groups and the locations inside them (S)
+- [x] **Lists scroll while dragging** near their top or bottom edge, so off-screen folders are still drop targets (Explorer) (S)
 
 ## 3. File Operations
 
 - [x] **Queued transfers**: run copies to the same disk one after another instead of in parallel, with reorder and Pause All (TeraCopy, FileCommander, Directory Opus) (M)
 - [x] **Verify after copy** using the existing checksums (TeraCopy) (S)
 - [x] **Batch conflict rules**: Apply To All, Keep Both, Replace Only If Newer/Larger (M)
-- [ ] **Copy To / Move To** with a folder picker and recent destinations (Explorer, Path Finder) (S)
+- [ ] **Copy To / Move To** with a folder picker and recent destinations (Explorer, Path Finder) (S) - Send To groups cover fixed destinations, and Disk Usage has its own Move To…; the general right-click entry is still missing
 - [x] **New File from templates**: .txt, .md, .docx, .xlsx, or a user templates folder (Nautilus, Dolphin, Files App) (S)
 - [x] **Extract archives** (zip, 7z, tar, gz, rar via 7-Zip): Extract Here, Extract to Folder, and browsing into an archive like a folder (Files App, Dolphin, Directory Opus) (M–L)
+- [x] **Create Shortcut** (`.lnk`) and **Send To** destination groups (Explorer) (S)
 - [ ] **Split and join large files** (Total Commander) (S)
 - [ ] **Secure delete / shred** (FileCommander) (S)
 - [ ] **Symbolic links and junctions**: create them and show their targets (Link Shell Extension, Directory Opus) (S)
 - [ ] **Batch attributes and timestamps**: set read-only/hidden and modified/created dates for many files (Directory Opus, Total Commander) (S)
 - [ ] **Bulk rename upgrades**: EXIF date, audio tags, and padded counters as tokens; regex preview; saved presets (Directory Opus, Advanced Renamer) (M)
 - [ ] **Image tools** in the right-click menu: resize, convert, rotate, strip EXIF (Files App, Dolphin, PowerToys) (M)
-- [ ] **Undo for Delete**: restore the last deletion from the Recycle Bin (S)
+- [ ] **Undo for Delete**: restore the last deletion from the Recycle Bin (S) - undo already restores an item recycled by a Replace, so the mechanism exists; a plain Delete is not on the undo stack yet
 
 ## 4. Metadata and Search
 
@@ -82,19 +89,23 @@ Items marked [x] have been implemented (see the README changelog); the rest aren
 - [ ] **Search results**: sort by relevance and path, and "search within results" (S)
 - [ ] **File comments / notes** (Finder, Directory Opus) (S)
 - [x] **Portable tags**: carry tags to another PC via sidecar files or NTFS alternate data streams (S)
+- [ ] **Multi-tag AND/OR filtering** in the tag view: show items carrying all, or any, of several tags (S)
 
 ## 5. Integration and Power Users
 
-- [x] **Built-in terminal pane** that follows the current folder (Dolphin F4, Path Finder, Files App) (M)
+- [x] **Built-in terminal pane** that follows the current folder (Dolphin F4, Path Finder, Files App) (M) - plus Nushell, a choice of program for Open Terminal, and opening it as administrator
 - [ ] **Open With…** with recommended apps and "always use" (S)
 - [ ] **Cloud status badges** for OneDrive, Dropbox, and Google Drive (synced / online-only), plus Free Up Space (Files App) (M)
-- [x] **Remote locations**: FTP, SFTP, WebDAV, and S3 you can browse like folders (ForkLift, FileCommander, Directory Opus) (L)
+- [x] **Remote locations**: FTP, FTPS, SFTP, WebDAV, and S3 you can browse like folders (ForkLift, FileCommander, Directory Opus) (L)
+- [x] **SSH shell beside an SFTP location**, following the folder being browsed (ForkLift, Path Finder) (M)
+- [x] **Databases as folders**, read-only: SQLite files, and Redis, CouchDB, MongoDB, Elasticsearch/OpenSearch, Meilisearch, Qdrant and Apache Solr servers (M each)
+- [ ] **Writing to database stores**: deliberately not done - a file manager's reflexes (select all, Delete) are too fast for a live database with no Recycle Bin; it would need its own confirmation flow (M)
 - [x] **WSL filesystem browsing** (`\\wsl$`) in the sidebar (S)
 - [ ] **Scripting and macros**: user scripts (Rhai or Lua) with access to the selection, bound to buttons or shortcuts (Directory Opus, Total Commander) (L)
 - [x] **Editable keyboard shortcuts**: make the read-only Settings > Shortcuts page remappable (Directory Opus, File Pilot) (M)
-- [x] **Portable mode**: keep settings next to the .exe (Total Commander) (S)
+- [x] **Portable mode**: keep settings next to the .exe (Total Commander) (S) - including network passwords, sealed under a passphrase
 - [x] **Persistent folder size cache** so large folders show sizes instantly on the next visit (S)
-- [ ] **Session restore after a crash or restart**, including split view and scroll position (S)
+- [ ] **Session restore after a crash or restart**, including split view and scroll position (S) - mostly there: tabs, history, and two- and three-pane splits are restored on every launch; scroll position is not
 
 ## 6. Quality of Life
 
@@ -103,17 +114,18 @@ Items marked [x] have been implemented (see the README changelog); the rest aren
 - [x] **Status bar extras**: selection size, free space, active filter indicator (S)
 - [ ] **Drive health**: SMART status and temperature in This PC (M)
 - [ ] **Accessibility**: high-contrast theme, UI scaling slider, screen-reader labels (M)
-- [ ] **Update check** against GitHub Releases (notify only) (S)
+- [x] **Update check** against the forge a copy was downloaded from (GitHub or git.zacx.net) - went further than notify-only: it downloads, verifies against the release's SHA-256 file, installs in place, and restarts (S)
+- [x] **Mouse wheel speed**: follows Windows' lines-per-notch setting, or a separate count for the file list and the terminal (S)
 
 ## Deferred
 
-Kept out of the plan for now. The existing two-pane split view stays as it is.
+Kept out of the plan for now.
 
 ### Multi-pane work (to revisit later)
 
-More panes than today's two need the window's chrome rethought first - with every pane keeping its own address bar and toolbar, four panes leave each one about 800×450 px with only ~15 rows visible. When revisited, the plan is one shared toolbar acting on the focused pane, a slim one-row breadcrumb header per pane, a layout picker (1, 2 side by side, 2 stacked, 3, 2×2), and a minimum pane size. Everything that builds on it waits with it:
+A third pane has shipped (one full-height pane on the left, two stacked on the right). Going further needs the window's chrome rethought first - with every pane keeping its own address bar and toolbar, four panes leave each one about 800×450 px with only ~15 rows visible. When revisited, the plan is one shared toolbar acting on the focused pane, a slim one-row breadcrumb header per pane, a layout picker (1, 2 side by side, 2 stacked, 3, 2×2), and a minimum pane size. What still waits:
 
-- **Up to 4 panes** with layouts and the slim per-pane header (Directory Opus, Total Commander) (M–L)
+- **A fourth pane and a layout picker** with the slim per-pane header (Directory Opus, Total Commander) (M–L)
 - **Synchronized browsing**: entering a subfolder in one pane enters the same subfolder in the others, for comparing two folders (Directory Opus, Total Commander) (S, after the panes)
 - **Folder compare**: highlight files that differ, are newer, or exist on only one side, then sync left to right (Directory Opus, FreeFileSync) (L)
 
