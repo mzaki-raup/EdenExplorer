@@ -536,80 +536,117 @@ pub fn draw_settings_page(
 
         ui.add_space(8.0);
 
+        // Read here, not inside the row below: a horizontal layout has no
+        // height bound of its own, so the same call in there is not the
+        // page's remaining height.
+        let page_height = ui.available_height();
+
         ui.horizontal_top(|ui| {
             // ---------------- Left: category sidebar ----------------
             ui.allocate_ui_with_layout(
-                egui::vec2(SETTINGS_SIDEBAR_WIDTH, ui.available_height()),
+                egui::vec2(SETTINGS_SIDEBAR_WIDTH, page_height),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    for category in SettingsCategory::ALL {
-                        let is_selected = settings.selected_category == category;
-                        let (icon_color, text_color) = if is_selected {
-                            (
-                                palette.settings_nav_selected_icon_color,
-                                palette.settings_nav_selected_text_color,
-                            )
-                        } else {
-                            (
-                                palette.settings_nav_inactive_color,
-                                palette.settings_nav_inactive_color,
-                            )
-                        };
+                    // Fifteen categories are taller than a short window (or
+                    // a split pane's lower half): without a scroll area the
+                    // ones past the bottom edge were simply cut off, with no
+                    // way to reach them.
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings_category_scroll")
+                        .auto_shrink([false, false])
+                        .max_height(page_height)
+                        .show(ui, |ui| {
+                            // The selection can change from outside this
+                            // list (the command palette opens Settings on a
+                            // page): bring it into view once when it does,
+                            // not every frame, or the list could not be
+                            // scrolled away from it.
+                            let shown_id = egui::Id::new("settings_category_scrolled_to");
+                            let selection_moved = ui
+                                .ctx()
+                                .data(|data| data.get_temp::<SettingsCategory>(shown_id))
+                                != Some(settings.selected_category);
+                            if selection_moved {
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(shown_id, settings.selected_category)
+                                });
+                            }
 
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 30.0),
-                            egui::Sense::click(),
-                        );
+                            for category in SettingsCategory::ALL {
+                                let is_selected = settings.selected_category == category;
+                                let (icon_color, text_color) = if is_selected {
+                                    (
+                                        palette.settings_nav_selected_icon_color,
+                                        palette.settings_nav_selected_text_color,
+                                    )
+                                } else {
+                                    (
+                                        palette.settings_nav_inactive_color,
+                                        palette.settings_nav_inactive_color,
+                                    )
+                                };
 
-                        if is_selected {
-                            ui.painter().rect_filled(
-                                rect,
-                                egui::CornerRadius::same(palette.medium_radius),
-                                palette.primary_hover,
-                            );
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                egui::CornerRadius::same(palette.medium_radius),
-                                ui.visuals().faint_bg_color,
-                            );
-                        }
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 30.0),
+                                    egui::Sense::click(),
+                                );
+                                if is_selected && selection_moved {
+                                    ui.scroll_to_rect(rect, None);
+                                }
 
-                        // Icon and label are drawn as two separate text runs
-                        // (instead of one combined string) so their colors -
-                        // `settings_nav_selected_icon_color`/
-                        // `_text_color` - can be independently themed. `text`
-                        // (used for the label) centers its `pos` argument
-                        // vertically per its `Align2`, but `galley` always
-                        // draws from a literal top-left origin - so the
-                        // icon's own vertical centering has to be computed
-                        // by hand from its galley's measured height.
-                        let font_id = egui::FontId::proportional(palette.text_size);
-                        let icon_galley = ui.painter().layout_no_wrap(
-                            format!("{}  ", category.icon()),
-                            font_id.clone(),
-                            icon_color,
-                        );
-                        let icon_top_left = egui::pos2(
-                            rect.left() + 10.0,
-                            rect.center().y - icon_galley.size().y / 2.0,
-                        );
-                        ui.painter().galley(icon_top_left, icon_galley.clone(), icon_color);
-                        ui.painter().text(
-                            rect.left_center() + egui::vec2(10.0 + icon_galley.size().x, 0.0),
-                            egui::Align2::LEFT_CENTER,
-                            category.label(i18n),
-                            font_id,
-                            text_color,
-                        );
+                                if is_selected {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(palette.medium_radius),
+                                        palette.primary_hover,
+                                    );
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(palette.medium_radius),
+                                        ui.visuals().faint_bg_color,
+                                    );
+                                }
 
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if resp.clicked() {
-                            settings.selected_category = category;
-                        }
-                    }
+                                // Icon and label are drawn as two separate text runs
+                                // (instead of one combined string) so their colors -
+                                // `settings_nav_selected_icon_color`/
+                                // `_text_color` - can be independently themed. `text`
+                                // (used for the label) centers its `pos` argument
+                                // vertically per its `Align2`, but `galley` always
+                                // draws from a literal top-left origin - so the
+                                // icon's own vertical centering has to be computed
+                                // by hand from its galley's measured height.
+                                let font_id = egui::FontId::proportional(palette.text_size);
+                                let icon_galley = ui.painter().layout_no_wrap(
+                                    format!("{}  ", category.icon()),
+                                    font_id.clone(),
+                                    icon_color,
+                                );
+                                let icon_top_left = egui::pos2(
+                                    rect.left() + 10.0,
+                                    rect.center().y - icon_galley.size().y / 2.0,
+                                );
+                                ui.painter().galley(icon_top_left, icon_galley.clone(), icon_color);
+                                ui.painter().text(
+                                    rect.left_center() + egui::vec2(10.0 + icon_galley.size().x, 0.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    category.label(i18n),
+                                    font_id,
+                                    text_color,
+                                );
+
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    settings.selected_category = category;
+                                }
+                            }
+                            // So the last category isn't flush against the
+                            // pane's bottom edge when scrolled to the end.
+                            ui.add_space(8.0);
+                        });
                 },
             );
 

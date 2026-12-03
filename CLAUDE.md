@@ -2901,6 +2901,24 @@ PowerShell process) rather than the app's own code - if you're using the
   this way), so a before/after comparison by synthetic input is not
   guaranteed - say so rather than report a "before" that was never measured.
 
+- **A list drawn as a plain column is a list that stops being reachable the
+  day it outgrows the window, and nothing fails when that day comes.** The
+  Settings category sidebar was a `for` over `SettingsCategory::ALL` with no
+  `ScrollArea`, fine at eight categories and cut off at fifteen in any window
+  shorter than about 620 px - reported as "why is the settings's sidebar not
+  vertical scrollable?". When adding an entry to any fixed list of
+  navigation rows (settings categories, sidebar sections, a toolbar), check
+  what it does in a 430-px-tall window rather than the one on screen. Two
+  things worth copying from the fix: scroll the selection into view only when
+  it *changes* (remembered in `ctx.data`), never every frame - an
+  unconditional `scroll_to_rect` on the selected row makes the list
+  impossible to scroll away from it; and a window can be made short for a
+  test with `SetWindowPos`, and scrolled with a posted `WM_MOUSEMOVE` (client
+  coordinates) followed by `WM_MOUSEWHEEL` (screen coordinates), neither of
+  which moves the real cursor or needs a click - but aim the move at the
+  list itself: the first attempt used an x inside the app's *main* sidebar
+  and scrolled that instead, which a screenshot showed at once.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
