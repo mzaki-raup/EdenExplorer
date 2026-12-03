@@ -686,6 +686,32 @@ pub fn draw_tab_content(
                                     });
                                 }
                             }
+
+                            // What this pane is still waiting for.
+                            match loading_status(view, ui.ctx()) {
+                                Some(LoadingStatus::Listing(count)) => {
+                                    ui.add_space(8.0);
+                                    ui.add(egui::Spinner::new().size(palette.text_size).color(icon_color));
+                                    let mut text = i18n.tr("status_loading");
+                                    if count > 0 {
+                                        text.push_str(&format!(" ({count})"));
+                                    }
+                                    ui.label(RichText::new(text).font(font_id.clone()).color(text_color));
+                                }
+                                // No spinner: sizing a big drive runs for
+                                // minutes, and a spinner repaints the whole
+                                // window sixty times a second for all of it.
+                                Some(LoadingStatus::FolderSizes) => {
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new(regular::HOURGLASS_MEDIUM).font(font_id.clone()).color(icon_color));
+                                    ui.label(
+                                        RichText::new(i18n.tr("status_sizing_folders"))
+                                            .font(font_id.clone())
+                                            .color(text_color),
+                                    );
+                                }
+                                None => {}
+                            }
                         });
                     });
                         });
@@ -698,30 +724,61 @@ pub fn draw_tab_content(
     (tabbar_action, pending_action)
 }
 
-/// Free/total space of the drive holding `path`, looked up at most every
-/// 10 seconds per drive (the status bar is drawn every frame).
-fn cached_drive_space(path: &std::path::Path) -> Option<(u64, u64)> {
-    use std::cell::RefCell;
-    use std::time::{Duration, Instant};
-    thread_local! {
-        static CACHE: RefCell<HashMap<PathBuf, (Instant, Option<(u64, u64)>)>> =
-            RefCell::new(HashMap::new());
+enum LoadingStatus {
+    /// The folder is still being listed; how many items are in so far.
+    Listing(usize),
+    /// The list is complete, its subfolders are still being added up.
+    FolderSizes,
+}
+
+/// What a pane is still loading, once it has been long enough to be worth
+/// saying (see `LOADING_WORTH_SAYING`).
+fn loading_status(view: &TabView, ctx: &egui::Context) -> Option<LoadingStatus> {
+    use crate::gui::windows::containers::structs::ItemViewerDisplayMode;
+    use crate::gui::windows::containers::structs::LOADING_WORTH_SAYING;
+
+    let column_load = matches!(
+        view.display_mode,
+        ItemViewerDisplayMode::Columns | ItemViewerDisplayMode::ColumnPreview
+    )
+    .then(|| view.columns_view_state.columns.iter().filter_map(|c| c.loading.as_ref()).map(|l| l.started).min())
+    .flatten();
+    let started = if view.is_loading { view.load_started_at } else { column_load };
+
+    if view.is_loading || column_load.is_some() {
+        if let Some(waited) = started.map(|s| s.elapsed())
+            && waited < LOADING_WORTH_SAYING
+        {
+            ctx.request_repaint_after(LOADING_WORTH_SAYING - waited);
+            return None;
+        }
+        return Some(LoadingStatus::Listing(if view.is_loading { view.files.len() } else { 0 }));
     }
-    if !path.is_absolute() {
+    view.size_scan_started_at
+        .is_some_and(|s| s.elapsed() >= LOADING_WORTH_SAYING)
+        .then_some(LoadingStatus::FolderSizes)
+}
+
+/// Free/total space of the drive holding `path`, refreshed every 10 seconds
+/// per drive.
+///
+/// Asked in the background, never from here: the status bar is drawn every
+/// frame, and the question waits on a disk that has spun down or a share
+/// whose server has stopped answering - which froze the whole window for as
+/// long as that took. Until the first answer is in there is simply no figure.
+fn cached_drive_space(path: &std::path::Path) -> Option<(u64, u64)> {
+    use crate::core::lookup::Lookup;
+    use std::sync::LazyLock;
+    use std::time::Duration;
+    static SPACE: LazyLock<Lookup<PathBuf, Option<(u64, u64)>>> =
+        LazyLock::new(|| Lookup::new(64));
+    if !path.is_absolute() || crate::core::remote::is_remote(path) {
         return None;
     }
     let root = path.ancestors().last()?.to_path_buf();
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((at, space)) = cache.get(&root)
-            && at.elapsed() < Duration::from_secs(10)
-        {
-            return *space;
-        }
-        let space = crate::core::fs::get_drive_space(&path.to_path_buf());
-        cache.insert(root, (Instant::now(), space));
-        space
-    })
+    SPACE
+        .get(&root, Duration::from_secs(10), |root| crate::core::fs::get_drive_space(root))
+        .flatten()
 }
 
 /// The status bar's four right-aligned counters plus the selection summary,

@@ -4,13 +4,12 @@ use crate::core::portable;
 use crossbeam_channel::{Sender, unbounded};
 use eframe::egui;
 use egui_phosphor::regular;
-use lru::LruCache;
-use std::num::NonZeroUsize;
+use crate::core::lookup::Lookup;
 use std::os::windows::ffi::OsStrExt;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, LazyLock, Mutex},
     thread,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -35,6 +34,10 @@ use windows::{
 };
 
 struct IconRequest {
+    /// Worked out once, by `get`: the loader must file the texture under the
+    /// very key `get` will look for, and `icon_key` can answer differently a
+    /// moment later (once a folder's `desktop.ini` check comes back).
+    key: IconKey,
     path: PathBuf,
     is_dir: bool,
     /// When set, `path` names an arbitrary image file (.ico, .png, .jpg, ...)
@@ -96,7 +99,7 @@ impl IconCache {
                 }
 
                 if req.custom_file {
-                    let key = custom_file_icon_key(&req.path);
+                    let key = req.key;
                     if textures_bg.lock().unwrap().contains_key(&key) {
                         continue;
                     }
@@ -113,7 +116,7 @@ impl IconCache {
                     continue;
                 }
 
-                let key = icon_key(&req.path, req.is_dir);
+                let key = req.key;
 
                 if key.starts_with("portable_device") {
                     if textures_bg.lock().unwrap().contains_key(&key) {
@@ -202,10 +205,11 @@ impl IconCache {
         }
 
         // Send request for background thread (once per key)
-        if !self.requested.lock().unwrap().insert(key) {
+        if !self.requested.lock().unwrap().insert(key.clone()) {
             return None;
         }
         let _ = self.sender.send(IconRequest {
+            key,
             path: path.to_path_buf(),
             is_dir,
             custom_file: false,
@@ -225,10 +229,11 @@ impl IconCache {
             return Some(tex.clone());
         }
 
-        if !self.requested.lock().unwrap().insert(key) {
+        if !self.requested.lock().unwrap().insert(key.clone()) {
             return None;
         }
         let _ = self.sender.send(IconRequest {
+            key,
             path: path.to_path_buf(),
             is_dir: false,
             custom_file: true,
@@ -311,35 +316,29 @@ fn is_drive_root(path: &Path) -> bool {
     s.len() >= 3 && s.ends_with(":\\") && path.parent().is_none()
 }
 
-lazy_static::lazy_static! {
-    // Checked on the UI thread for every visible folder row each frame, so the
-    // filesystem stat() is cached rather than repeated - desktop.ini presence is not
-    // expected to change while a folder is being browsed.
-    static ref DESKTOP_INI_CACHE: RwLock<LruCache<PathBuf, bool>> =
-        RwLock::new(LruCache::new(NonZeroUsize::new(4096).unwrap()));
-}
+// Asked for every visible folder row each frame, so the answer is remembered -
+// and found in the background, because the question is one disk or network
+// round trip per folder: a share with forty subfolders on screen used to stop
+// the window for forty of them the moment it was opened.
+static DESKTOP_INI: LazyLock<Lookup<PathBuf, bool>> = LazyLock::new(|| Lookup::new(4096));
 
-/// Cheap check for whether a folder might carry a custom icon via `desktop.ini`, the
-/// same convention Windows Explorer honors. Kept separate from the generic per-folder
-/// cache so the common case (no desktop.ini) still shares one cached system icon
-/// instead of hitting the shell for every single folder.
+/// Whether a folder carries a custom icon via `desktop.ini`, the same
+/// convention Windows Explorer honors. Kept separate from the generic
+/// per-folder cache so the common case (no desktop.ini) still shares one
+/// cached system icon instead of hitting the shell for every single folder.
+///
+/// `false` until the folder has been checked, so a customized folder shows
+/// the ordinary folder icon for a moment and then its own.
 fn has_custom_folder_icon(path: &Path) -> bool {
-    let key = path.to_path_buf();
-
-    if let Ok(mut cache) = DESKTOP_INI_CACHE.write() {
-        if let Some(&cached) = cache.get(&key) {
-            return cached;
-        }
-    }
-
-    let result = path.join("desktop.ini").is_file();
-
-    if let Ok(mut cache) = DESKTOP_INI_CACHE.write() {
-        cache.put(key, result);
-    }
-
-    result
+    DESKTOP_INI
+        .get(&path.to_path_buf(), DESKTOP_INI_MAX_AGE, |path| {
+            path.join("desktop.ini").is_file()
+        })
+        .unwrap_or(false)
 }
+
+/// A `desktop.ini` rarely appears or goes while a folder is being browsed.
+const DESKTOP_INI_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(600);
 
 fn get_icon_index_for_key(key: &str, path: &Path, is_dir: bool) -> Option<i32> {
     let wide: Vec<u16>;

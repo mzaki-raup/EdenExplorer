@@ -23,6 +23,7 @@ pub mod fs;
 pub mod indexer;
 pub mod keymap;
 pub mod launch;
+pub mod lookup;
 pub mod filter;
 pub mod material_icons;
 pub mod spring_load;

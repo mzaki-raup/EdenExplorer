@@ -241,6 +241,37 @@ pub(crate) fn open_directory_handle(path: &PathBuf) -> Option<HANDLE> {
     }
 }
 
+/// What draw code wants to know about one path.
+#[derive(Clone, Copy)]
+pub struct PathFacts {
+    pub is_dir: bool,
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub created: Option<std::time::SystemTime>,
+}
+
+/// A path's size, dates and whether it is a folder, for code that draws
+/// every frame: found in the background (see `core::lookup`) and re-checked
+/// every few seconds, so a tagged item or a previewed file on a share that
+/// has stopped answering can't freeze the window.
+///
+/// The outer `None` means "not known yet"; the inner one that the path could
+/// not be read.
+pub fn path_facts(path: &std::path::Path) -> Option<Option<PathFacts>> {
+    use crate::core::lookup::Lookup;
+    static FACTS: std::sync::LazyLock<Lookup<PathBuf, Option<PathFacts>>> =
+        std::sync::LazyLock::new(|| Lookup::new(4096));
+    FACTS.get(&path.to_path_buf(), std::time::Duration::from_secs(5), |path| {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(PathFacts {
+            is_dir: metadata.is_dir(),
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            created: metadata.created().ok(),
+        })
+    })
+}
+
 /// Get drive space
 pub fn get_drive_space(path: &PathBuf) -> Option<(u64, u64)> {
     let wide = path_to_wide(path);
@@ -560,7 +591,13 @@ pub fn scan_dir_async(
                         None,
                     );
 
-                    let _ = tx.send(item);
+                    // The view has gone somewhere else and dropped its end:
+                    // stop reading a folder nobody is looking at, rather
+                    // than competing with the one they opened instead.
+                    if tx.send(item).is_err() {
+                        let _ = CloseHandle(handle);
+                        return;
+                    }
 
                     if entry.NextEntryOffset == 0 {
                         break;
@@ -639,9 +676,15 @@ pub fn parallel_directory_scan(path: PathBuf, tx: Sender<(PathBuf, u64, bool)>) 
                         offset += entry.NextEntryOffset as usize;
                     }
 
-                    // Emit progress every 100ms
+                    // Emit progress every 100ms. Nobody listening means the
+                    // view has left this folder: give up the walk, which on a
+                    // big tree would otherwise keep the disk busy for minutes
+                    // behind whatever the user opened next.
                     if last_emit.elapsed() > Duration::from_millis(100) {
-                        let _ = tx.send((path.clone(), total_size, false));
+                        if tx.send((path.clone(), total_size, false)).is_err() {
+                            let _ = CloseHandle(handle);
+                            return;
+                        }
                         last_emit = Instant::now();
                     }
                 }
@@ -1082,7 +1125,7 @@ pub fn search_builtin_async(
 
         let roots: Vec<PathBuf> = match scope_folder {
             Some(dir) => vec![dir],
-            None => crate::core::drives::get_drive_infos()
+            None => crate::core::drives::get_drive_infos_blocking()
                 .into_iter()
                 .map(|d| d.path)
                 .collect(),
@@ -1586,5 +1629,75 @@ mod local_offset_tests {
             let expected: DateTime<Local> = utc.into();
             assert_eq!(utc.with_timezone(&local_offset(&utc)).naive_local(), expected.naive_local(), "{utc}");
         }
+    }
+}
+
+#[cfg(test)]
+mod path_facts_tests {
+    use super::*;
+
+    fn wait_for(path: &std::path::Path) -> Option<PathFacts> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(facts) = path_facts(path) {
+                return facts;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "no answer arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn facts_are_found_in_the_background_and_say_what_a_path_is() {
+        let dir = std::env::temp_dir().join(format!("eden_path_facts_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("five.bin");
+        std::fs::write(&file, b"12345").unwrap();
+
+        let facts = wait_for(&file).expect("the file can be read");
+        assert!(!facts.is_dir);
+        assert_eq!(facts.len, 5);
+        assert!(facts.modified.is_some());
+
+        assert!(wait_for(&dir).expect("the folder can be read").is_dir);
+        // Unreadable is an answer too, distinct from "not known yet".
+        assert!(wait_for(&dir.join("missing")).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listing_stops_once_nobody_is_reading_it() {
+        let dir = std::env::temp_dir().join(format!("eden_scan_stop_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..50 {
+            std::fs::write(dir.join(format!("f{i}.txt")), b"x").unwrap();
+        }
+
+        // A full channel holds the scan at its first item; dropping the
+        // receiver then has to end the thread, which drops its sender.
+        let (tx, rx) = crossbeam_channel::bounded::<FileItem>(0);
+        let (probe_tx, probe_rx) = (tx.clone(), rx.clone());
+        scan_dir_async(
+            dir.clone(),
+            tx,
+            DateStyle::default(),
+            false,
+            String::new(),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+        );
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+        drop(rx);
+        drop(probe_rx);
+        // With every receiver gone, a send fails at once - the scan must
+        // have noticed the same thing and returned, not carried on.
+        assert!(probe_tx.send_timeout(
+            FileItem::new("x".into(), dir.clone(), false, false, None, None, None, None, None, None, None, None, None),
+            std::time::Duration::from_secs(1),
+        ).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,7 +13,7 @@ use crate::gui::windows::containers::itemviewer_helper::{
 };
 use crate::gui::windows::containers::itemviewer_preview::{PREVIEW_PANE_WIDTH, draw_preview_pane};
 use crate::gui::windows::containers::structs::{
-    ColumnEntry, ColumnItem, ColumnsViewState, ExplorerState, FindInPreviewState, RenameState,
+    ColumnEntry, ColumnItem, ColumnLoad, ColumnsViewState, LOADING_WORTH_SAYING, ExplorerState, FindInPreviewState, RenameState,
     TagsState,
 };
 use crate::gui::windows::structs::SettingsWindow;
@@ -320,9 +320,22 @@ fn draw_columns_core(
     // or deleted files (from this app or externally) actually show up.
     if columns_state.needs_reload {
         for column in &mut columns_state.columns {
-            *column = load_column(&column.path);
+            column.loading = Some(read_column(&column.path));
         }
         columns_state.needs_reload = false;
+    }
+
+    // Pick up whatever the background reads have finished.
+    for column in &mut columns_state.columns {
+        let Some(load) = &column.loading else { continue };
+        match load.rx.try_recv() {
+            Ok(items) => {
+                column.items = items;
+                column.loading = None;
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => column.loading = None,
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+        }
     }
 
     let modal_input_blocked = tags_state.picker.is_some()
@@ -642,7 +655,18 @@ fn draw_columns_core(
                                             });
                                     }
 
-                                    if column.items.is_empty() {
+                                    if let Some(load) = column.loading.as_ref().filter(|_| column.items.is_empty()) {
+                                        let waited = load.started.elapsed();
+                                        if waited >= LOADING_WORTH_SAYING {
+                                            ui.add_space(8.0);
+                                            ui.horizontal(|ui| {
+                                                ui.add(egui::Spinner::new().size(14.0));
+                                                ui.weak(i18n.tr("status_loading"));
+                                            });
+                                        } else {
+                                            ui.ctx().request_repaint_after(LOADING_WORTH_SAYING - waited);
+                                        }
+                                    } else if column.items.is_empty() {
                                         ui.add_space(8.0);
                                         ui.weak(i18n.tr("folder_is_empty"));
 
@@ -783,7 +807,35 @@ fn compute_column_width(
     (max_name_width + ICON_AND_PADDING + CARET_RESERVED).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
 }
 
+/// A new, still-empty column for `path`, with its contents being read in the
+/// background.
 fn load_column(path: &Path) -> ColumnEntry {
+    ColumnEntry {
+        path: path.to_path_buf(),
+        items: Vec::new(),
+        loading: Some(read_column(path)),
+    }
+}
+
+/// Reads a folder for the column browser on its own thread and hands the
+/// sorted items back. Reading here in the draw code froze the window for as
+/// long as the folder took to answer - seconds on a share or a disk that had
+/// spun down - every time a column was opened or refreshed.
+fn read_column(path: &Path) -> ColumnLoad {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        if tx.send(read_column_items(&path)).is_ok() {
+            crate::gui::windows::windowsoverrides::request_repaint();
+        }
+    });
+    ColumnLoad {
+        rx,
+        started: std::time::Instant::now(),
+    }
+}
+
+fn read_column_items(path: &Path) -> Vec<ColumnItem> {
     let mut items = Vec::new();
 
     if let Ok(entries) = std::fs::read_dir(path) {
@@ -810,9 +862,47 @@ fn load_column(path: &Path) -> ColumnEntry {
     // Folders first, then case-insensitive name. `sort_by_cached_key`
     // lowercases each name once, instead of twice per comparison.
     items.sort_by_cached_key(|item| (!item.is_dir, item.name.to_ascii_lowercase()));
+    items
+}
 
-    ColumnEntry {
-        path: path.to_path_buf(),
-        items,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_column_opens_empty_and_its_contents_arrive_sorted_folders_first() {
+        let dir = std::env::temp_dir().join(format!("eden_columns_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("zeta")).unwrap();
+        std::fs::create_dir_all(dir.join("Alpha")).unwrap();
+        std::fs::write(dir.join("b.txt"), b"b").unwrap();
+        std::fs::write(dir.join("A.txt"), b"a").unwrap();
+
+        // Nothing is read on the calling thread: the column starts empty.
+        let column = load_column(&dir);
+        assert!(column.items.is_empty());
+        let items = column
+            .loading
+            .expect("a new column is loading")
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the read finishes");
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "zeta", "A.txt", "b.txt"]);
+        assert!(items[0].is_dir && !items[2].is_dir);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_gives_an_empty_column_rather_than_none() {
+        let missing = std::env::temp_dir().join(format!("eden_columns_missing_{}", std::process::id()));
+        let items = load_column(&missing)
+            .loading
+            .unwrap()
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the read finishes");
+        assert!(items.is_empty());
     }
 }

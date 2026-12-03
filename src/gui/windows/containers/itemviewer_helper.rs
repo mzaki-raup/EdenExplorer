@@ -465,6 +465,29 @@ fn draw_send_to_menu(
     );
 }
 
+/// Which of `paths` are folders - asked once per selection, and remembered
+/// while the same selection's menu stays open.
+///
+/// The menu is redrawn every frame and used to ask the disk about every
+/// selected item several times on each one: with a thousand files selected
+/// that was thousands of calls a frame, and the open menu crawled.
+fn selection_dirs(ctx: &egui::Context, paths: &[PathBuf]) -> std::sync::Arc<Vec<bool>> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    paths.hash(&mut hasher);
+    let key = hasher.finish();
+
+    let id = egui::Id::new("context_menu_selection_dirs");
+    if let Some((known, dirs)) = ctx.data(|data| data.get_temp::<(u64, std::sync::Arc<Vec<bool>>)>(id))
+        && known == key
+    {
+        return dirs;
+    }
+    let dirs = std::sync::Arc::new(paths.iter().map(|path| path.is_dir()).collect::<Vec<_>>());
+    ctx.data_mut(|data| data.insert_temp(id, (key, std::sync::Arc::clone(&dirs))));
+    dirs
+}
+
 pub fn handle_context_menu_actions(
     ui: &mut egui::Ui,
     i18n: &I18n,
@@ -651,6 +674,8 @@ pub fn handle_context_menu_actions(
 
     // --- NORMAL FILE VIEW ---
 
+    let is_dir = selection_dirs(ui.ctx(), &context_paths);
+
     // Determine if "Open in new tab" should be enabled
     // Enable only if a single path is selected
     let enable_open_in_tab = context_paths.len() == 1;
@@ -671,7 +696,7 @@ pub fn handle_context_menu_actions(
 
     if menu_item_button_enabled(
         ui,
-        enable_open_in_tab && context_paths.first().is_some_and(|p| p.is_dir()),
+        enable_open_in_tab && is_dir.first().copied().unwrap_or(false),
         regular::COLUMNS,
         &i18n.tr("inputs_opensplit"),
     )
@@ -703,8 +728,9 @@ pub fn handle_context_menu_actions(
 
     let favoritable_dirs: Vec<PathBuf> = context_paths
         .iter()
-        .filter(|p| p.is_dir())
-        .cloned()
+        .zip(is_dir.iter())
+        .filter(|(_, is_dir)| **is_dir)
+        .map(|(path, _)| path.clone())
         .collect();
 
     let open_default_label = if context_paths.len() == 1 {
@@ -721,9 +747,9 @@ pub fn handle_context_menu_actions(
     // group membership at once) is a separate, additional entry shown only
     // when at least one of the selected items actually has a tag.
     let has_tag = context_paths.iter().any(|path| tags_state.is_tagged(path));
-    let all_files = context_paths.iter().all(|path| !path.is_dir());
-    let has_file = context_paths.iter().any(|p| !p.is_dir());
-    let has_folder = context_paths.iter().any(|p| p.is_dir());
+    let all_files = is_dir.iter().all(|is_dir| !is_dir);
+    let has_file = is_dir.iter().any(|is_dir| !is_dir);
+    let has_folder = is_dir.iter().any(|is_dir| *is_dir);
     let ccm_entries: &[CustomContextMenuEntry] =
         if settings_window.current_settings.custom_context_menu_enabled {
             &settings_window.current_settings.custom_context_menu
@@ -944,7 +970,7 @@ pub fn handle_context_menu_actions(
                 // Single real file only (no meaningful "checksum of a
                 // folder"/"checksum of 3 files at once" UX).
                 if context_paths.len() == 1
-                    && !context_paths[0].is_dir()
+                    && !is_dir[0]
                     && menu_item_button(ui, regular::HASH, &i18n.tr("checksum_menu_label"))
                         .clicked()
                 {
@@ -956,7 +982,7 @@ pub fn handle_context_menu_actions(
             }
             ContextMenuSection::AnalyzeDiskUsage => {
                 if context_paths.len() == 1
-                    && context_paths[0].is_dir()
+                    && is_dir[0]
                     && menu_item_button(ui, regular::CHART_PIE_SLICE, &i18n.tr("disk_usage_menu"))
                         .clicked()
                 {

@@ -696,6 +696,33 @@ fn draw_breadcrumb_row_contents(
 
             let mut exit_edit_mode = false;
 
+            // A path submitted earlier whose check has come back.
+            let checked = tab.breadcrumb_path_check.as_ref().and_then(|(path, rx)| {
+                match rx.try_recv() {
+                    Ok(exists) => Some((path.clone(), exists)),
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some((path.clone(), false)),
+                    Err(crossbeam_channel::TryRecvError::Empty) => None,
+                }
+            });
+            if let Some((path, exists)) = checked {
+                tab.breadcrumb_path_check = None;
+                if exists {
+                    action.nav_to = Some(path);
+                    exit_edit_mode = true;
+                } else {
+                    tab.breadcrumb_path_error = true;
+                    tab.breadcrumb_path_error_animation_time = ui.input(|i| i.time);
+                }
+            } else if tab.breadcrumb_path_check.is_some() {
+                egui::Spinner::new().paint_at(
+                    ui,
+                    egui::Rect::from_center_size(
+                        egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y),
+                        egui::vec2(14.0, 14.0),
+                    ),
+                );
+            }
+
             if enter {
                 let input = tab.breadcrumb_path_buffer.trim().trim_matches('"');
 
@@ -728,33 +755,37 @@ fn draw_breadcrumb_row_contents(
                     let expanded_input = expand_environment_variables(input);
                     let new_path = PathBuf::from(&expanded_input);
 
-                    // A bare network host (e.g. "\\server") can't be queried with
-                    // `exists()` like a real directory, so accept it on faith - the
-                    // share listing will simply come back empty if it's unreachable.
-                    let is_valid_target =
-                        new_path.exists() || network::unc_host_only(&new_path).is_some();
-
-                    if is_valid_target {
+                    if network::unc_host_only(&new_path).is_some() {
+                        // A bare network host (e.g. "\\server") can't be queried with
+                        // `exists()` like a real directory, so accept it on faith - the
+                        // share listing will simply come back empty if it's unreachable.
                         action.nav_to = Some(new_path);
                         exit_edit_mode = true;
                     } else {
-                        println!(
-                            "{}: {} ({}: {})",
-                            i18n.tr("tooltip_invalid_path"),
-                            tab.breadcrumb_path_buffer,
-                            i18n.tr("tooltip_invalid_path_expanded"),
-                            expanded_input
-                        );
-                        tab.breadcrumb_path_error = true;
-                        tab.breadcrumb_path_error_animation_time = ui.input(|i| i.time);
+                        // Checked on its own thread, and picked up above when
+                        // it answers: for a path on a server that has gone
+                        // away, `exists()` only returns once the connection
+                        // times out, and the window was frozen for all of it.
+                        let (tx, rx) = crossbeam_channel::bounded(1);
+                        let probe = new_path.clone();
+                        std::thread::spawn(move || {
+                            if tx.send(probe.exists()).is_ok() {
+                                crate::gui::windows::windowsoverrides::request_repaint();
+                            }
+                        });
+                        tab.breadcrumb_path_check = Some((new_path, rx));
                     }
                 }
-            } else if escape || resp.lost_focus() {
+            } else if escape || (resp.lost_focus() && tab.breadcrumb_path_check.is_none()) {
+                // Pressing Enter drops focus too: while the path it submitted
+                // is still being checked, that must not close the box (and
+                // throw the check away) before the answer is in.
                 tab.breadcrumb_path_buffer = tab.nav.current.to_string_lossy().to_string();
                 exit_edit_mode = true;
             }
 
             if exit_edit_mode {
+                tab.breadcrumb_path_check = None;
                 tab.breadcrumb_path_editing = false;
                 tab.breadcrumb_just_started_editing = false;
                 tab.breadcrumb_path_error = false;

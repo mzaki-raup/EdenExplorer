@@ -117,6 +117,184 @@ pub(crate) enum DisplayModeFallback {
 /// `view`. A folder that *does* have an explicit saved preference always wins;
 /// `fallback` only controls what happens when it doesn't - see
 /// `DisplayModeFallback`.
+/// Lists the Recycle Bin into `tx`. Slow with a full bin (every item is asked
+/// for its original name, location and dates through the shell), so it runs
+/// on a thread of its own - see `MainWindow::load_recycle_bin_view`.
+fn enumerate_recycle_bin(
+    tx: &Sender<FileItem>,
+    date_style: crate::core::fs::DateStyle,
+    time_format_24h: bool,
+    custom_date_format: &str,
+) {
+    use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_HIDDEN};
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_RecycleBinFolder, IEnumShellItems, ILFree, ILGetSize,
+        IShellItem, SHCreateItemFromIDList, SHGetIDListFromObject, SHGetKnownFolderIDList,
+        SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    };
+
+    unsafe {
+        let recycle_pidl = match SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, None) {
+            Ok(pidl) => pidl,
+            Err(err) => {
+                eprintln!("Failed to resolve Recycle Bin: {:?}", err);
+                return;
+            }
+        };
+
+        let recycle_item: IShellItem = match SHCreateItemFromIDList(recycle_pidl) {
+            Ok(item) => item,
+            Err(err) => {
+                eprintln!("Failed to open Recycle Bin shell item: {:?}", err);
+                CoTaskMemFree(Some(recycle_pidl as _));
+                return;
+            }
+        };
+
+        let enum_items: IEnumShellItems =
+            match recycle_item.BindToHandler(None, &BHID_EnumItems) {
+                Ok(items) => items,
+                Err(err) => {
+                    eprintln!("Failed to enumerate Recycle Bin items: {:?}", err);
+                    CoTaskMemFree(Some(recycle_pidl as _));
+                    return;
+                }
+            };
+
+        loop {
+            let mut fetched_items: [Option<IShellItem>; 1] = [None];
+            if let Err(err) = enum_items.Next(&mut fetched_items, None) {
+                eprintln!("Failed to read Recycle Bin item: {:?}", err);
+                break;
+            }
+
+            if fetched_items[0].is_none() {
+                break;
+            }
+
+            let Some(item) = fetched_items[0].take() else {
+                continue;
+            };
+
+            let recycle_bin_pidl = match SHGetIDListFromObject(&item) {
+                Ok(pidl) => {
+                    let pidl_size = ILGetSize(Some(pidl as _)) as usize;
+                    let mut pidl_bytes = vec![0u8; pidl_size];
+                    std::ptr::copy_nonoverlapping(
+                        pidl as *const u8,
+                        pidl_bytes.as_mut_ptr(),
+                        pidl_size,
+                    );
+                    ILFree(Some(pidl as _));
+                    Some(pidl_bytes)
+                }
+                Err(err) => {
+                    eprintln!("Failed to capture Recycle Bin PIDL: {:?}", err);
+                    None
+                }
+            };
+
+            let display_name = item
+                .GetDisplayName(SIGDN_NORMALDISPLAY)
+                .ok()
+                .and_then(|name| {
+                    let text = pwstr_to_string(name);
+                    CoTaskMemFree(Some(name.0 as _));
+                    if text.is_empty() { None } else { Some(text) }
+                })
+                .unwrap_or_else(|| "Unknown".to_string());
+
+            let path = item
+                .GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)
+                .or_else(|_| item.GetDisplayName(SIGDN_FILESYSPATH))
+                .ok()
+                .map(|name| {
+                    let text = pwstr_to_string(name);
+                    CoTaskMemFree(Some(name.0 as _));
+                    text
+                });
+
+            let Some(path) = path.map(PathBuf::from) else {
+                continue;
+            };
+
+            let attrs = item.GetAttributes(SFGAO_FOLDER | SFGAO_HIDDEN).ok();
+            let is_dir = attrs.is_some_and(|flags| flags.contains(SFGAO_FOLDER));
+            let is_hidden = attrs.is_some_and(|flags| flags.contains(SFGAO_HIDDEN));
+
+            let (
+                file_size,
+                modified_time,
+                created_time,
+                deleted_time,
+                modified_time_raw,
+                created_time_raw,
+                deleted_time_raw,
+                original_object_name,
+                original_directory,
+            ) = get_shell_item_metadata(
+                &item,
+                date_style,
+                time_format_24h,
+                custom_date_format,
+            );
+
+            let sent = tx.send(FileItem::new(
+                original_object_name.unwrap_or(display_name),
+                path,
+                is_dir,
+                is_hidden,
+                recycle_bin_pidl,
+                file_size,
+                modified_time,
+                created_time,
+                deleted_time,
+                modified_time_raw,
+                created_time_raw,
+                deleted_time_raw,
+                original_directory,
+            ));
+            // The view has moved on: nobody is listening.
+            if sent.is_err() {
+                break;
+            }
+        }
+
+        CoTaskMemFree(Some(recycle_pidl as _));
+    }
+
+}
+
+/// Fills a This PC view from the drive list as last enumerated. That list is
+/// empty for a moment after startup; `MainWindow::sync_drive_views` calls
+/// this again as soon as it is in.
+fn fill_drive_rows(view: &mut TabView) {
+    view.files.clear();
+    for d in get_drive_infos() {
+        let label = d.display;
+        let path = d.path;
+        if let (Some(total), Some(free)) = (d.total_space, d.free_space) {
+            view.files.push(FileItem::with_drive_info(
+                label, path, true, false, None, None, None, None, None, None, None, None, None,
+                total, free,
+            ));
+        } else {
+            view.files.push(FileItem::new(
+                label, path, true, false, None, None, None, None, None, None, None, None, None,
+            ));
+        }
+    }
+
+    // "This PC" always lists drives in drive-letter order by default,
+    // regardless of whatever sort a regular folder view was left on
+    // (sorting by the "Name" column would otherwise order by volume
+    // label - e.g. "DATA (D:\)" before "MAIN (C:\)" - rather than by
+    // drive letter). Clicking a column header can still re-sort it
+    // from there like any other view.
+    view.files.sort_by(|a, b| a.path.cmp(&b.path));
+    view.is_loading = !crate::core::drives::drive_list_ready();
+}
+
 pub(crate) fn apply_directory_settings_to_view(
     view: &mut TabView,
     settings: &AppSettings,
@@ -1311,8 +1489,18 @@ impl MainWindow {
                 view.flat = None;
             }
             view.flat_truncated = Default::default();
-            view.git_repo = None;
-            view.git = None;
+            // Still inside the repository it was in (a refresh, or a move
+            // within the working tree): keep its status up rather than
+            // blanking it until the background lookup below answers.
+            let same_repo = current_settings.ui_prefs.git_status
+                && view
+                    .git_repo
+                    .as_ref()
+                    .is_some_and(|repo| current_path.starts_with(repo));
+            if !same_repo {
+                view.git_repo = None;
+                view.git = None;
+            }
             view.remote_error = Default::default();
         }
         // Folder sizes are shared by every pane of a split: keep the ones
@@ -1451,30 +1639,7 @@ impl MainWindow {
         }
 
         if is_root {
-            let view = self.active_tab_mut().view_mut(side);
-            for d in get_drive_infos() {
-                let label = d.display;
-                let path = d.path;
-                if let (Some(total), Some(free)) = (d.total_space, d.free_space) {
-                    view.files.push(FileItem::with_drive_info(
-                        label, path, true, false, None, None, None, None, None, None, None, None,
-                        None, total, free,
-                    ));
-                } else {
-                    view.files.push(FileItem::new(
-                        label, path, true, false, None, None, None, None, None, None, None, None,
-                        None,
-                    ));
-                }
-            }
-
-            // "This PC" always lists drives in drive-letter order by default,
-            // regardless of whatever sort a regular folder view was left on
-            // (sorting by the "Name" column would otherwise order by volume
-            // label - e.g. "DATA (D:\)" before "MAIN (C:\)" - rather than by
-            // drive letter). Clicking a column header can still re-sort it
-            // from there like any other view.
-            view.files.sort_by(|a, b| a.path.cmp(&b.path));
+            fill_drive_rows(self.active_tab_mut().view_mut(side));
             return;
         }
 
@@ -1495,16 +1660,18 @@ impl MainWindow {
             self.persist_recent_locations();
         }
 
-        // Git: which repository this folder is in, and its status.
-        let git_repo = if self.settings_window.current_settings.ui_prefs.git_status {
-            crate::core::git::find_workdir(&current_path)
-        } else {
-            None
-        };
-        if let Some(workdir) = &git_repo {
-            self.request_git_status(workdir);
+        // Git: which repository this folder is in, and its status. Found in
+        // the background (`refresh_git_status` picks it up): it probes every
+        // parent folder for `.git`, which waits on a disk that has spun down.
+        if self.settings_window.current_settings.ui_prefs.git_status {
+            let (dir, tx) = (current_path.clone(), self.git_workdir_inbox.0.clone());
+            thread::spawn(move || {
+                let workdir = crate::core::git::find_workdir(&dir);
+                if tx.send((dir, workdir)).is_ok() {
+                    crate::gui::windows::windowsoverrides::request_repaint();
+                }
+            });
         }
-        self.tabs[self.active_tab].view_mut(side).git_repo = git_repo;
         self.scan_portable_tags(&current_path);
 
         // Flat view: every file in all subfolders, walked in the background.
@@ -1559,150 +1726,71 @@ impl MainWindow {
 
             // Spawn a thread pool to handle folder size requests in parallel
             let num_threads = num_cpus::get().max(2); // use all available cores
-            view.size_threads =
-                calculate_folder_sizes_parallel(size_req_rx, size_done_tx, shutdown, num_threads);
+            view.size_threads = calculate_folder_sizes_parallel(
+                size_req_rx,
+                size_done_tx,
+                shutdown,
+                Arc::downgrade(&view.scan_token),
+                num_threads,
+            );
         }
     }
 
-    pub fn load_recycle_bin_view(&mut self, side: SplitSide) {
-        use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_HIDDEN};
-        use windows::Win32::UI::Shell::{
-            BHID_EnumItems, FOLDERID_RecycleBinFolder, IEnumShellItems, ILFree, ILGetSize,
-            IShellItem, SHCreateItemFromIDList, SHGetIDListFromObject, SHGetKnownFolderIDList,
-            SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
-        };
-
-        let mut recycle_items = Vec::new();
-
-        unsafe {
-            let recycle_pidl = match SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, None) {
-                Ok(pidl) => pidl,
-                Err(err) => {
-                    eprintln!("Failed to resolve Recycle Bin: {:?}", err);
-                    return;
-                }
-            };
-
-            let recycle_item: IShellItem = match SHCreateItemFromIDList(recycle_pidl) {
-                Ok(item) => item,
-                Err(err) => {
-                    eprintln!("Failed to open Recycle Bin shell item: {:?}", err);
-                    CoTaskMemFree(Some(recycle_pidl as _));
-                    return;
-                }
-            };
-
-            let enum_items: IEnumShellItems =
-                match recycle_item.BindToHandler(None, &BHID_EnumItems) {
-                    Ok(items) => items,
-                    Err(err) => {
-                        eprintln!("Failed to enumerate Recycle Bin items: {:?}", err);
-                        CoTaskMemFree(Some(recycle_pidl as _));
-                        return;
-                    }
-                };
-
-            loop {
-                let mut fetched_items: [Option<IShellItem>; 1] = [None];
-                if let Err(err) = enum_items.Next(&mut fetched_items, None) {
-                    eprintln!("Failed to read Recycle Bin item: {:?}", err);
-                    break;
-                }
-
-                if fetched_items[0].is_none() {
-                    break;
-                }
-
-                let Some(item) = fetched_items[0].take() else {
-                    continue;
-                };
-
-                let recycle_bin_pidl = match SHGetIDListFromObject(&item) {
-                    Ok(pidl) => {
-                        let pidl_size = ILGetSize(Some(pidl as _)) as usize;
-                        let mut pidl_bytes = vec![0u8; pidl_size];
-                        std::ptr::copy_nonoverlapping(
-                            pidl as *const u8,
-                            pidl_bytes.as_mut_ptr(),
-                            pidl_size,
-                        );
-                        ILFree(Some(pidl as _));
-                        Some(pidl_bytes)
-                    }
-                    Err(err) => {
-                        eprintln!("Failed to capture Recycle Bin PIDL: {:?}", err);
-                        None
-                    }
-                };
-
-                let display_name = item
-                    .GetDisplayName(SIGDN_NORMALDISPLAY)
-                    .ok()
-                    .and_then(|name| {
-                        let text = pwstr_to_string(name);
-                        CoTaskMemFree(Some(name.0 as _));
-                        if text.is_empty() { None } else { Some(text) }
-                    })
-                    .unwrap_or_else(|| "Unknown".to_string());
-
-                let path = item
-                    .GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)
-                    .or_else(|_| item.GetDisplayName(SIGDN_FILESYSPATH))
-                    .ok()
-                    .map(|name| {
-                        let text = pwstr_to_string(name);
-                        CoTaskMemFree(Some(name.0 as _));
-                        text
-                    });
-
-                let Some(path) = path.map(PathBuf::from) else {
-                    continue;
-                };
-
-                let attrs = item.GetAttributes(SFGAO_FOLDER | SFGAO_HIDDEN).ok();
-                let is_dir = attrs.is_some_and(|flags| flags.contains(SFGAO_FOLDER));
-                let is_hidden = attrs.is_some_and(|flags| flags.contains(SFGAO_HIDDEN));
-
-                let (
-                    file_size,
-                    modified_time,
-                    created_time,
-                    deleted_time,
-                    modified_time_raw,
-                    created_time_raw,
-                    deleted_time_raw,
-                    original_object_name,
-                    original_directory,
-                ) = get_shell_item_metadata(
-                    &item,
-                    self.settings_window.current_settings.date_style,
-                    self.settings_window.current_settings.time_format_24h,
-                    &self.settings_window.current_settings.custom_date_format,
-                );
-
-                recycle_items.push(FileItem::new(
-                    original_object_name.unwrap_or(display_name),
-                    path,
-                    is_dir,
-                    is_hidden,
-                    recycle_bin_pidl,
-                    file_size,
-                    modified_time,
-                    created_time,
-                    deleted_time,
-                    modified_time_raw,
-                    created_time_raw,
-                    deleted_time_raw,
-                    original_directory,
-                ));
-            }
-
-            CoTaskMemFree(Some(recycle_pidl as _));
+    /// Each frame: hands every This PC view the drive list once a newer one
+    /// has been enumerated (see `drives::get_drive_infos`, which fetches it
+    /// in the background rather than making the window wait on a drive that
+    /// has spun down or a mapped drive whose server is gone).
+    pub(crate) fn sync_drive_views(&mut self) {
+        let generation = crate::core::drives::drive_list_generation();
+        if self.drive_generation_seen == generation {
+            return;
         }
+        self.drive_generation_seen = generation;
+        for tab in &mut self.tabs {
+            for view in tab.views_mut() {
+                if view.nav.is_root() {
+                    // A refresh nobody asked for must not undo a sort the
+                    // user chose: the same drives keep the order they had.
+                    let order: HashMap<PathBuf, usize> = view
+                        .files
+                        .iter()
+                        .enumerate()
+                        .map(|(index, file)| (file.path.clone(), index))
+                        .collect();
+                    fill_drive_rows(view);
+                    if view.files.iter().all(|file| order.contains_key(&file.path)) {
+                        view.files.sort_by_key(|file| order[&file.path]);
+                    }
+                    view.item_viewer_filter_state.dirty = true;
+                }
+            }
+        }
+    }
 
+    /// Starts listing the Recycle Bin in the background; the items arrive
+    /// through the view's channel like any folder's.
+    pub fn load_recycle_bin_view(&mut self, side: SplitSide) {
+        let (tx, rx) = unbounded();
+        let settings = &self.settings_window.current_settings;
+        let (date_style, time_format_24h, custom_date_format) = (
+            settings.date_style,
+            settings.time_format_24h,
+            settings.custom_date_format.clone(),
+        );
+        thread::spawn(move || {
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+            let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            enumerate_recycle_bin(&tx, date_style, time_format_24h, &custom_date_format);
+            drop(tx);
+            if initialized {
+                unsafe { CoUninitialize() };
+            }
+            crate::gui::windows::windowsoverrides::request_repaint();
+        });
         let view = self.active_tab_mut().view_mut(side);
-        view.files = recycle_items;
-        sort_files_by_keys(&mut view.files, &view.sort_keys);
+        view.rx = Some(rx);
+        view.is_loading = true;
+        view.load_started_at = Some(std::time::Instant::now());
     }
 
     pub fn create_new_folder(&mut self) {
@@ -5686,6 +5774,20 @@ impl MainWindow {
     /// Each frame: picks up finished Git status reads and hands the active
     /// tab's views their repository's latest status (an `Arc` clone).
     pub(crate) fn refresh_git_status(&mut self) {
+        // Repositories found for folders opened a moment ago (see
+        // `load_view_with_fallback`) - for whichever views are still there.
+        while let Ok((dir, workdir)) = self.git_workdir_inbox.1.try_recv() {
+            let mut wanted = false;
+            for view in self.tabs.iter_mut().flat_map(|tab| tab.views_mut()) {
+                if view.nav.current == dir {
+                    view.git_repo = workdir.clone();
+                    wanted = true;
+                }
+            }
+            if wanted && let Some(workdir) = workdir {
+                self.request_git_status(&workdir);
+            }
+        }
         for workdir in self.git.poll() {
             self.request_git_status(&workdir);
         }
@@ -5824,8 +5926,10 @@ impl MainWindow {
         let view = self.active_tab().view(self.focused_split);
         let current = &view.nav.current;
         let panel = crate::gui::windows::performance_ui::PanelContext {
-            current_folder: (!current.as_os_str().is_empty() && current.is_dir())
-                .then(|| current.clone()),
+            // Asked in the background: this is drawn every frame.
+            current_folder: (!current.as_os_str().is_empty()
+                && crate::core::fs::path_facts(current).flatten().is_some_and(|f| f.is_dir))
+            .then(|| current.clone()),
             size_scan_in_progress: view
                 .size_scan_started_at
                 .map(|started| (view.size_scan_folders, started.elapsed())),
@@ -6264,8 +6368,10 @@ impl MainWindow {
             let in_archive = crate::core::archive_view::split(&self.active_tab().view(side).nav.current).is_some();
             // Folder sizes on a server would mean listing every subfolder.
             let in_remote = crate::core::remote::is_remote(&self.active_tab().view(side).nav.current);
+            // Nor is anything in the Recycle Bin sized (it never was).
+            let in_recycle_bin = self.active_tab().view(side).nav.is_recycle_bin();
             for item in batch.iter_mut() {
-                if item.is_dir && in_remote {
+                if item.is_dir && (in_remote || in_recycle_bin) {
                 } else if item.is_dir && in_archive {
                     if let Some(bytes) = item.file_size {
                         self.folder_sizes
@@ -6428,6 +6534,8 @@ pub fn calculate_folder_sizes_parallel(
     req_rx: Receiver<PathBuf>,
     done_tx: Sender<(PathBuf, u64, bool)>,
     shutdown: Arc<AtomicBool>,
+    // Dies when the view loads something else (see `TabView::scan_token`).
+    still_wanted: std::sync::Weak<()>,
     num_threads: usize,
 ) -> Vec<std::thread::JoinHandle<()>> {
     let req_rx = Arc::new(req_rx);
@@ -6437,6 +6545,7 @@ pub fn calculate_folder_sizes_parallel(
         let rx = Arc::clone(&req_rx);
         let tx = done_tx.clone();
         let shutdown = Arc::clone(&shutdown);
+        let still_wanted = still_wanted.clone();
 
         let handle = thread::spawn(move || {
             // Loop until channel closes or shutdown is triggered
@@ -6449,6 +6558,11 @@ pub fn calculate_folder_sizes_parallel(
 
                 // Optional: check shutdown inside heavy work
                 if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                // Requests still queued for a folder the view has left.
+                if still_wanted.strong_count() == 0 {
                     break;
                 }
 

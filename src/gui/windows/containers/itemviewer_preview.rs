@@ -1813,7 +1813,11 @@ fn draw_preview_details(
     preview_service: &mut PreviewService,
     path: &Path,
 ) {
-    let metadata = std::fs::metadata(path).ok();
+    // Looked up in the background (this is drawn every frame, and the file
+    // may be on a share): nothing is shown until the answer is in.
+    let Some(metadata) = crate::core::fs::path_facts(path) else {
+        return;
+    };
 
     egui::Grid::new("preview_pane_details_grid")
         .num_columns(2)
@@ -1821,7 +1825,7 @@ fn draw_preview_details(
         .show(ui, |ui| {
             if let Some(metadata) = &metadata {
                 ui.weak(i18n.tr("preview_details_size"));
-                ui.label(format_file_size(metadata.len()));
+                ui.label(format_file_size(metadata.len));
                 ui.end_row();
             }
 
@@ -1831,13 +1835,13 @@ fn draw_preview_details(
                 ui.end_row();
             }
 
-            if let Some(created) = metadata.as_ref().and_then(|m| m.created().ok()) {
+            if let Some(created) = metadata.as_ref().and_then(|m| m.created) {
                 ui.weak(i18n.tr("preview_details_created"));
                 ui.label(format_system_time(created));
                 ui.end_row();
             }
 
-            if let Some(modified) = metadata.as_ref().and_then(|m| m.modified().ok()) {
+            if let Some(modified) = metadata.as_ref().and_then(|m| m.modified) {
                 ui.weak(i18n.tr("preview_details_modified"));
                 ui.label(format_system_time(modified));
                 ui.end_row();

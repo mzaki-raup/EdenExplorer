@@ -4,8 +4,8 @@ use std::ffi::OsString;
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Foundation::*;
@@ -22,25 +22,52 @@ use windows::Win32::System::Ioctl::{
 use windows::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_REMOVABLE};
 use windows::core::PCWSTR;
 
-// Cache for drive information to avoid expensive enumeration on every call
+// The drive list as last enumerated. Enumerating asks every volume for its
+// label and free space, which waits on a disk that has spun down or a mapped
+// drive whose server has gone away - seconds, sometimes many - so it is only
+// ever done on a background thread (`get_drive_infos`).
 struct DriveCache {
     drives: Vec<DriveInfo>,
-    last_update: Instant,
+    last_update: Option<Instant>,
+    refreshing: bool,
+    // Marked dirty while a refresh was already running: that refresh may have
+    // looked before the change, so its result must not count as fresh.
+    dirtied_while_refreshing: bool,
 }
 
-lazy_static::lazy_static! {
-    static ref DRIVE_CACHE: Arc<Mutex<Option<DriveCache>>> = Arc::new(Mutex::new(None));
-}
+static DRIVE_CACHE: Mutex<DriveCache> = Mutex::new(DriveCache {
+    drives: Vec::new(),
+    last_update: None,
+    refreshing: false,
+    dirtied_while_refreshing: false,
+});
 static DRIVE_LIST_DIRTY: AtomicBool = AtomicBool::new(true);
+// Goes up every time a new list is in, so a view showing drives knows to
+// pick it up.
+static DRIVE_LIST_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 // Cache duration - refresh drives every 30 seconds or when explicitly requested
 const CACHE_DURATION: Duration = Duration::from_secs(30);
 
 pub fn mark_drive_cache_dirty() {
     DRIVE_LIST_DIRTY.store(true, Ordering::Release);
-    if let Ok(mut cache) = DRIVE_CACHE.lock() {
-        *cache = None;
+    let mut cache = DRIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    // The old list stays up until the new one is in, rather than the drives
+    // blinking out of the sidebar.
+    cache.last_update = None;
+    if cache.refreshing {
+        cache.dirtied_while_refreshing = true;
     }
+}
+
+/// Changes whenever `get_drive_infos` has a new list to return.
+pub fn drive_list_generation() -> u64 {
+    DRIVE_LIST_GENERATION.load(Ordering::Acquire)
+}
+
+/// Whether the drives have been enumerated at least once since startup.
+pub fn drive_list_ready() -> bool {
+    DRIVE_LIST_GENERATION.load(Ordering::Acquire) > 0
 }
 
 pub fn consume_drive_list_dirty() -> bool {
@@ -356,25 +383,59 @@ fn list_unmounted_volumes() -> Vec<RawDriveInfo> {
     volumes
 }
 
-pub fn get_drive_infos() -> Vec<DriveInfo> {
-    let mut cache = DRIVE_CACHE.lock().unwrap();
+fn store_drive_list(drives: Vec<DriveInfo>) {
+    let mut cache = DRIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.drives = drives;
+    cache.refreshing = false;
+    cache.last_update = if std::mem::take(&mut cache.dirtied_while_refreshing) {
+        None
+    } else {
+        Some(Instant::now())
+    };
+    drop(cache);
+    DRIVE_LIST_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
 
-    // Check if cache is valid (not expired)
-    if let Some(ref cached) = *cache {
-        if cached.last_update.elapsed() < CACHE_DURATION {
-            return cached.drives.clone();
+/// The drives as last enumerated - empty until the first enumeration is in.
+/// Never waits: when the list is missing or older than `CACHE_DURATION` a
+/// fresh one is fetched in the background, `drive_list_generation` goes up
+/// when it lands, and the window is repainted. Safe to call from draw code.
+pub fn get_drive_infos() -> Vec<DriveInfo> {
+    let mut cache = DRIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = cache
+        .last_update
+        .is_none_or(|at| at.elapsed() >= CACHE_DURATION);
+    if stale && !cache.refreshing {
+        cache.refreshing = true;
+        std::thread::spawn(|| {
+            store_drive_list(get_drive_infos_internal());
+            crate::gui::windows::windowsoverrides::request_repaint();
+        });
+    }
+    cache.drives.clone()
+}
+
+/// Like `get_drive_infos`, but enumerates right now when the list is missing
+/// or old. For background threads only - this is the call that can take
+/// seconds.
+pub fn get_drive_infos_blocking() -> Vec<DriveInfo> {
+    {
+        let cache = DRIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache
+            .last_update
+            .is_some_and(|at| at.elapsed() < CACHE_DURATION)
+        {
+            return cache.drives.clone();
         }
     }
-
-    // Cache is expired or doesn't exist, regenerate drive info
     let drives = get_drive_infos_internal();
-
-    // Update cache
-    *cache = Some(DriveCache {
-        drives: drives.clone(),
-        last_update: std::time::Instant::now(),
-    });
-
+    {
+        let mut cache = DRIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.drives = drives.clone();
+        cache.last_update = Some(Instant::now());
+    }
+    DRIVE_LIST_GENERATION.fetch_add(1, Ordering::AcqRel);
+    crate::gui::windows::windowsoverrides::request_repaint();
     drives
 }
 
@@ -673,6 +734,21 @@ fn normalize_volume_name(volume_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::physical_drive_index_from_path;
+
+    #[test]
+    fn the_drive_list_fills_in_behind_a_call_that_does_not_wait() {
+        // Whatever this returns (nothing, on a cold start), asking is what
+        // starts the enumeration.
+        let _ = super::get_drive_infos();
+        let started = std::time::Instant::now();
+        while !super::drive_list_ready() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(60), "the drives were never listed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(super::drive_list_generation() > 0);
+        // Every Windows machine has the drive it booted from.
+        assert!(!super::get_drive_infos().is_empty());
+    }
 
     #[test]
     fn parses_the_index_out_of_a_physical_drive_path() {

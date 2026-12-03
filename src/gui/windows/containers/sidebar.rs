@@ -419,12 +419,18 @@ pub fn draw_sidebar(
                     if sidebar_state.storage_expanded {
                         ui.add_space(4.0);
 
-                        if sidebar_state.cached_drives.is_empty()
+                        // `get_drive_infos` never waits: it returns the last
+                        // list enumerated and fetches a fresh one in the
+                        // background when due, raising the generation when
+                        // that lands.
+                        let generation = crate::core::drives::drive_list_generation();
+                        if sidebar_state.drive_generation != generation
                             || sidebar_state.last_drive_refresh.elapsed() > DRIVE_CACHE_DURATION
                             || consume_drive_list_dirty()
                         {
                             sidebar_state.cached_drives = get_drive_infos();
                             sidebar_state.last_drive_refresh = Instant::now();
+                            sidebar_state.drive_generation = generation;
                         }
 
                         for drive in sidebar_state.cached_drives.iter() {
