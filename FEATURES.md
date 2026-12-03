@@ -141,6 +141,8 @@
 <ul>
   <li><b>NT-level filesystem access</b> via direct Windows API calls</li>
   <li><b>Background folder size calculation</b> with progress tracking and optional performance control</li>
+  <li><b>Never waits on a slow drive</b> - drives, free space, folder icons, the column view, the Recycle Bin and a typed address are all read in the background, so a disk that has spun down or a share that has stopped answering cannot freeze the window</li>
+  <li><b>Loading status</b> - a spinner in the pane and "Loading..." or "Calculating folder sizes..." in the status bar while something is still on its way; you can go somewhere else at any time, and what you left stops reading</li>
   <li><b>Optimized drive caching</b> with configurable cache duration</li>
   <li><b>Optimized icon caching</b> using metadata-based cache keys and background loading</li>
   <li><b>Efficient metadata caching</b> to minimize repeated filesystem operations</li>

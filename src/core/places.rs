@@ -168,7 +168,7 @@ fn find_cloud_folders() -> Vec<CloudFolder> {
 
     // Google Drive for desktop shows up as a drive labelled "Google Drive"
     // (with My Drive inside); older versions used a folder in the profile.
-    for drive in crate::core::drives::get_drive_infos() {
+    for drive in crate::core::drives::get_drive_infos_blocking() {
         if drive.display.to_lowercase().contains("google drive") {
             let my_drive = drive.path.join("My Drive");
             let path = if my_drive.is_dir() {
@@ -363,7 +363,7 @@ pub fn is_mounted_image(root: &Path) -> bool {
 }
 
 fn find_mounted_images() -> Vec<PathBuf> {
-    crate::core::drives::get_drive_infos()
+    crate::core::drives::get_drive_infos_blocking()
         .into_iter()
         .map(|d| d.path)
         .filter(|d| is_mounted_image_uncached(d))

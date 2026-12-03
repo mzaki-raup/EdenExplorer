@@ -256,7 +256,7 @@ pub fn draw_item_viewer(
                         .color(ui.visuals().warn_fg_color),
                 );
             } else if is_loading && files.is_empty() {
-                ui.add(egui::Spinner::new().size(28.0));
+                draw_loading_placeholder(ui, i18n);
             } else if !files.is_empty() && filter_state.narrows() {
                 // The folder isn't empty; the filter hides everything (or
                 // its regex doesn't compile).
@@ -462,7 +462,7 @@ pub fn draw_item_viewer(
             let empty_rect = ui.available_rect_before_wrap();
             ui.centered_and_justified(|ui| {
                 if is_loading && files.is_empty() {
-                    ui.add(egui::Spinner::new().size(28.0));
+                    draw_loading_placeholder(ui, i18n);
                 } else {
                     ui.label(network_share_empty_state_text(i18n, network_share_error));
                 }
@@ -1661,5 +1661,26 @@ fn draw_tag_row_background(
         tag_rect,
         egui::CornerRadius::same(palette.medium_radius),
         tag_color.linear_multiply(0.18),
+    );
+}
+
+/// A spinner with "Loading..." under it, centred in what is left of `ui`.
+/// Painted by hand because the empty states are drawn inside
+/// `centered_and_justified`, which gives each widget the whole area - two
+/// widgets there would each be stretched over it.
+fn draw_loading_placeholder(ui: &mut egui::Ui, i18n: &I18n) {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, egui::Sense::hover());
+    let center = rect.center();
+    egui::Spinner::new().paint_at(
+        ui,
+        egui::Rect::from_center_size(center - egui::vec2(0.0, 14.0), egui::vec2(28.0, 28.0)),
+    );
+    ui.painter().text(
+        center + egui::vec2(0.0, 18.0),
+        egui::Align2::CENTER_CENTER,
+        i18n.tr("status_loading"),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().weak_text_color(),
     );
 }

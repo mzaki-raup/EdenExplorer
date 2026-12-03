@@ -77,7 +77,8 @@ actually running the app. See **Verifying a UI change** below.
     `toolbar.rs`, `sidebar_sections.rs`, `send_to.rs`,
     `context_menu_order.rs`, `portable_tags.rs`
   - *misc* - `git.rs`, `everything.rs`, `filter.rs`, `pattern.rs`,
-    `fuzzy.rs`, `places.rs`, `templates.rs`, `folder_size_cache.rs`
+    `fuzzy.rs`, `places.rs`, `templates.rs`, `folder_size_cache.rs`,
+    `lookup.rs` (slow questions answered in the background for draw code)
 - `src/gui/windows/mainwindow_imp.rs` - the big one: native Win32 file
   operations (`IFileOperation`/`IShellItem` COM calls for copy/move/delete/
   rename with real Explorer-style progress and confirmation dialogs), and
@@ -158,6 +159,17 @@ actually running the app. See **Verifying a UI change** below.
   `core::indexer`), not bundled into one big settings blob - keeps unrelated
   features from needing to touch a shared positional struct/tuple when only
   one of them changes.
+- **Nothing drawn every frame, and nothing on the navigation path, may ask
+  the disk.** `exists()`, `is_dir()`, `metadata()`, `read_dir()`, free space,
+  volume labels: each is instant on a local SSD and takes seconds on a disk
+  that has spun down, a slow share, or a server that has gone away - and the
+  window is frozen for exactly that long. Use `core::lookup::Lookup` (returns
+  the last answer at once, asks again on a background worker, repaints when
+  it lands), `fs::path_facts` for a path's size/dates/is-folder, and
+  `drives::get_drive_infos` (never waits; `get_drive_infos_blocking` is for
+  background threads only). Anything bigger gets its own thread and hands its
+  result back through a channel, the way the column view and the Recycle Bin
+  do. Say so on screen once it has taken `LOADING_WORTH_SAYING`, not before.
 - **Native file operations** (delete/copy/move/rename) go through
   `IFileOperation` (see `delete_paths_native` and friends in
   `mainwindow_imp.rs`), which is what gives real Explorer-style progress
@@ -2816,6 +2828,78 @@ PowerShell process) rather than the app's own code - if you're using the
   multi-line search string written with `\n` matches in one and not the
   next. Normalise line endings on load (and restore them on save), and do
   every replacement in memory before writing anything.
+
+- **"The listing is asynchronous" was true and the window still froze,
+  because a dozen smaller calls around it were not.** Reported as "sometimes
+  open a folder, drive, network drive, the app freezes a couple of seconds".
+  `scan_dir_async` has been on its own thread from the start, which is what
+  made this easy to dismiss. What actually blocked was found by grepping
+  `src/gui` for `.exists()`/`.is_dir()`/`metadata(`/`read_dir(` and following
+  `get_drive_infos`/`get_drive_space` to their callers: the drive list
+  re-enumerated on the UI thread every 30 seconds (which is the "sometimes"),
+  free space every 10, a `desktop.ini` check per folder row, the whole column
+  view, the Recycle Bin, a `.git` probe per navigation, and `exists()` on a
+  typed address. Three of these were already *cached* - a cache only decides
+  how often the UI thread waits, not whether it does, and a cache that
+  refreshes on the caller's thread still freezes once per expiry. **When a
+  freeze is reported, grep for the system calls first and ask of each one
+  "which thread runs this", not "is this cached".** The rule that came out of
+  it is in Conventions above.
+- **Moving a check to the background changes what the frame after it sees,
+  and the address bar lost its own request that way.** The first version
+  started the `exists()` check on Enter and stored the pending result on the
+  view - and one frame later the existing `else if escape ||
+  resp.lost_focus()` branch closed the address bar and threw the check away,
+  because pressing Enter drops the text field's focus too. Nothing happened
+  at all: no navigation, no error. It compiled, the tests passed, and only
+  typing a path into the running app showed it. Synchronous code had hidden
+  the ordering - the old check finished inside the Enter frame, before
+  `lost_focus` could matter. **When turning a synchronous step into "start
+  now, pick up later", list every branch that runs between the start and the
+  pick-up and ask whether it still means what it did** - cancel, lost focus
+  and "reset state" branches are the ones that silently discard the pending
+  work.
+- **An icon request must carry the key it was filed under.** `IconCache::get`
+  computed a key on the UI thread and the loader recomputed it from the path.
+  That was safe only while `icon_key` was a pure function of the path; once
+  the `desktop.ini` check became a background lookup, the same folder could
+  be `folder` when asked and `customfolder:<path>` when loaded, so the
+  texture would be filed under a key nothing was waiting for and the row
+  would keep its placeholder for ever. The request now carries the key. Any
+  time a derived key is computed in two places, making its inputs
+  asynchronous makes the two disagree.
+- **A window's responsiveness can be measured without touching it:
+  `SendMessageTimeout(hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 400, ...)` only
+  returns once the window's own thread has pumped the message**, so pinging
+  it in a loop during a slow operation gives a worst-case stall in
+  milliseconds and a count of pings that went unanswered - no click, no
+  focus, no screenshot. That is how this fix was verified ("answered within
+  17 ms for all 21 seconds"). Two details: while the app is animating
+  (a spinner) the ping takes up to a frame, ~16 ms, and when idle 1-2 ms, so
+  the ping time also shows *when* the background work ended; and an
+  unreachable address such as `\\10.255.255.1\share` is a safe stand-in for
+  a dead server - Windows takes about twenty seconds to give up on it.
+- **`PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` captures this app's own
+  pixels even when another window is on top of it**, which removes the
+  wrong-window screenshot trap recorded earlier in this section
+  (`CopyFromScreen` copies whatever is on screen at those coordinates).
+  Verified against the wgpu surface here. Three things the harness needed in
+  PowerShell 7: `System.Drawing` types cannot be used *inside* an `Add-Type`
+  C# block without chasing private assembly references (keep the P/Invoke
+  declarations in C# and do the `Bitmap`/`Graphics` work in PowerShell after
+  `Add-Type -AssemblyName System.Drawing`); `System.Threading.Thread` is not
+  referenced by default either (sleep in PowerShell instead); and find the
+  window by **process id plus class `Window Class`**, never by title, with
+  the owner's own copy running.
+- **Synthetic keys sent in two separate PowerShell calls do not reach an
+  open text field**: between the calls the test window loses OS focus, egui
+  drops the field's focus, and the address bar closes itself - so the
+  second call's text lands in the file list. `Alt+D`, the typing and Enter
+  have to go in one call, with the foreground process id re-checked before
+  each `SendWait`. And a copy of an *older* build may not be drivable the
+  same way at all (1.23.0's address bar kept only the last character typed
+  this way), so a before/after comparison by synthetic input is not
+  guaranteed - say so rather than report a "before" that was never measured.
 
 ## Build & release workflow
 

@@ -121,6 +121,9 @@ pub struct TabView {
     pub breadcrumb_just_started_editing: bool,
     pub breadcrumb_select_all_on_focus: bool,
     pub breadcrumb_path_error: bool,
+    /// A path typed into the address bar whose existence is being checked in
+    /// the background (the check waits on a server that isn't answering).
+    pub breadcrumb_path_check: Option<PathCheck>,
     pub breadcrumb_path_error_animation_time: f64,
     pub sort_column: crate::gui::utils::SortColumn,
     pub sort_ascending: bool,
@@ -225,6 +228,7 @@ impl TabView {
             breadcrumb_just_started_editing: false,
             breadcrumb_select_all_on_focus: false,
             breadcrumb_path_error: false,
+            breadcrumb_path_check: None,
             breadcrumb_path_error_animation_time: 0.0,
             sort_column: default_sort_column,
             sort_ascending: default_sort_ascending,
@@ -335,7 +339,30 @@ pub struct ColumnsViewState {
 pub struct ColumnEntry {
     pub path: PathBuf,
     pub items: Vec<ColumnItem>,
+    /// The folder's contents on their way from a background read (see
+    /// `itemviewer_columns::read_column`). `items` stays as it was until
+    /// they land, so a refresh never blanks a column that is already shown.
+    pub loading: Option<ColumnLoad>,
 }
+
+pub struct PathCheck {
+    /// The path that was typed.
+    pub target: PathBuf,
+    /// Where the view was when it was submitted. An answer that arrives
+    /// after the user has gone somewhere else is no longer wanted.
+    pub from: PathBuf,
+    pub rx: crossbeam_channel::Receiver<bool>,
+}
+
+pub struct ColumnLoad {
+    pub rx: crossbeam_channel::Receiver<Vec<ColumnItem>>,
+    pub started: std::time::Instant,
+}
+
+/// How long something has to have been loading before the interface says so.
+/// A local folder is listed within a frame or two, and announcing that would
+/// only make every navigation flicker.
+pub const LOADING_WORTH_SAYING: std::time::Duration = std::time::Duration::from_millis(300);
 
 #[derive(Clone)]
 pub struct ColumnItem {

@@ -158,10 +158,16 @@ impl MainWindow {
         let i18n = &self.i18n;
         let view = self.tabs[self.active_tab].view_mut(side);
         if file.is_dir {
-            if state.folder_count.as_ref().map(|(p, _)| p) != Some(&file.path) {
-                let count = std::fs::read_dir(&file.path).ok().map(|d| d.count());
-                state.folder_count = Some((file.path.clone(), count));
-            }
+            // Counted in the background and picked up here: counting a
+            // big folder, or one on a share, held the window still.
+            static COUNTS: std::sync::LazyLock<crate::core::lookup::Lookup<PathBuf, Option<usize>>> =
+                std::sync::LazyLock::new(|| crate::core::lookup::Lookup::new(64));
+            let count = COUNTS
+                .get(&file.path, std::time::Duration::from_secs(5), |path| {
+                    std::fs::read_dir(path).ok().map(|d| d.count())
+                })
+                .flatten();
+            state.folder_count = Some((file.path.clone(), count));
         } else {
             view.preview_service.pump(ctx);
         }

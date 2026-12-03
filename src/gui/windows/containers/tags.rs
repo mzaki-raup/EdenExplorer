@@ -317,7 +317,12 @@ pub fn draw_tags(
 
                         for (item_index, path) in group_items.iter().enumerate() {
                             let label = tag_item_label(path);
-                            let is_dir = path.is_dir();
+                            // Until the background check is in, a name with
+                            // no extension is taken for a folder.
+                            let is_dir = match crate::core::fs::path_facts(path) {
+                                Some(facts) => facts.is_some_and(|f| f.is_dir),
+                                None => path.extension().is_none(),
+                            };
                             let resp = if drag_is_active {
                                 let rect = item_rects[item_index];
                                 let item_resp = item_responses[item_index].clone();
@@ -761,19 +766,19 @@ pub fn draw_tag_view(
                 .parent()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
-            let metadata = std::fs::metadata(path).ok();
-            let is_dir = metadata
-                .as_ref()
-                .map(|m| m.is_dir())
-                .unwrap_or_else(|| path.is_dir());
+            // Looked up in the background: these rows are rebuilt every
+            // frame, and a tagged item can live on a share that is slow or
+            // gone.
+            let metadata = crate::core::fs::path_facts(path).flatten();
+            let is_dir = metadata.as_ref().is_some_and(|m| m.is_dir);
             let type_name = if is_dir {
                 "Folder".to_string()
             } else {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
                 get_file_type_name(ext, file_type_cache).to_string()
             };
-            let size = metadata.as_ref().filter(|_| !is_dir).map(|m| m.len());
-            let modified = metadata.as_ref().and_then(|m| m.modified().ok()).and_then(|t| {
+            let size = metadata.as_ref().filter(|_| !is_dir).map(|m| m.len);
+            let modified = metadata.as_ref().and_then(|m| m.modified).and_then(|t| {
                 filetime_to_string(
                     system_time_to_filetime(t),
                     date_style,

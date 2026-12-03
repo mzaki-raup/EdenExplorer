@@ -157,6 +157,15 @@ pub struct MainWindow {
     /// The Add/Edit Network Location dialog, when open.
     /// Git status of the repositories being browsed.
     pub(crate) git: crate::core::git::GitService,
+    /// `drives::drive_list_generation` as of the last time the This PC views
+    /// were filled from it.
+    pub(crate) drive_generation_seen: u64,
+    /// Git working trees found in the background for folders just opened:
+    /// the folder, and the repository it is in (if any).
+    pub(crate) git_workdir_inbox: (
+        crossbeam_channel::Sender<(PathBuf, Option<PathBuf>)>,
+        crossbeam_channel::Receiver<(PathBuf, Option<PathBuf>)>,
+    ),
     /// For waking the window from background threads.
     pub(crate) egui_ctx: Option<egui::Context>,
     /// Portable tags found in an opened folder, waiting to be imported.
@@ -482,6 +491,8 @@ impl Default for MainWindow {
             remote_clipboard: None,
             pending_remote_delete: None,
             pending_local_delete: None,
+            drive_generation_seen: 0,
+            git_workdir_inbox: crossbeam_channel::unbounded(),
             egui_ctx: None,
             portable_tags_inbox: crossbeam_channel::unbounded(),
             palette_recent: Vec::new(),
@@ -622,6 +633,7 @@ impl eframe::App for MainWindow {
         }
         self.refresh_git_status();
         self.sync_portable_tags();
+        self.sync_drive_views();
         if std::mem::take(&mut self.terminal.toggle_requested) {
             self.toggle_terminal();
         }

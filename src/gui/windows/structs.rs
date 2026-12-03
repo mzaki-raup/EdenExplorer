@@ -279,6 +279,8 @@ pub struct SidebarState {
     pub sidebar_default_width: f32,
     pub cached_drives: Vec<DriveInfo>,
     pub last_drive_refresh: Instant,
+    /// `drives::drive_list_generation` when `cached_drives` was read.
+    pub drive_generation: u64,
     pub non_ntfs_popup_path: Option<PathBuf>,
     /// Whether each collapsible sidebar section (Places, Storage, Favorites,
     /// Tags, Shared Network) is currently expanded. All expanded by default,
@@ -311,6 +313,7 @@ impl Default for SidebarState {
             sidebar_default_width: 250.0,
             cached_drives: Vec::new(),
             last_drive_refresh: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
+            drive_generation: u64::MAX,
             non_ntfs_popup_path: None,
             folder_tree: Default::default(),
         }
