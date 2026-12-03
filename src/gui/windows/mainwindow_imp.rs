@@ -5685,6 +5685,7 @@ impl MainWindow {
         let view = self.active_tab_mut().view_mut(side);
 
         view.breadcrumb_path_editing = true;
+        view.breadcrumb_path_check = None;
         view.breadcrumb_path_buffer = current_path.to_string_lossy().to_string();
         view.breadcrumb_just_started_editing = false;
         view.breadcrumb_select_all_on_focus = true;
@@ -5699,6 +5700,7 @@ impl MainWindow {
         let view = self.active_tab_mut().view_mut(side);
 
         view.breadcrumb_path_editing = true;
+        view.breadcrumb_path_check = None;
         view.breadcrumb_path_buffer = r"\\".to_string();
         view.breadcrumb_just_started_editing = false;
         view.breadcrumb_select_all_on_focus = false;

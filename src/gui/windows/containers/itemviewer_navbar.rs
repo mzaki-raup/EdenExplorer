@@ -9,8 +9,8 @@ use crate::gui::theme::ThemePalette;
 use crate::gui::utils::{clear_clipboard_files, clickable_active_icon, expand_environment_variables};
 use crate::gui::windows::containers::enums::ItemViewerNavAction;
 use crate::gui::windows::containers::structs::{
-    Breadcrumb, ItemViewerDisplayMode, ItemViewerNavBarAction, RenderedBreadcrumb, TabView,
-    TagGroup,
+    Breadcrumb, ItemViewerDisplayMode, ItemViewerNavBarAction, PathCheck, RenderedBreadcrumb,
+    TabView, TagGroup,
 };
 use eframe::egui;
 use egui::text::{CCursor, CCursorRange};
@@ -697,14 +697,21 @@ fn draw_breadcrumb_row_contents(
             let mut exit_edit_mode = false;
 
             // A path submitted earlier whose check has come back.
-            let checked = tab.breadcrumb_path_check.as_ref().and_then(|(path, rx)| {
-                match rx.try_recv() {
-                    Ok(exists) => Some((path.clone(), exists)),
-                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some((path.clone(), false)),
+            let checked = tab.breadcrumb_path_check.as_ref().and_then(|check| {
+                match check.rx.try_recv() {
+                    Ok(exists) => Some((check.target.clone(), exists)),
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some((check.target.clone(), false)),
                     Err(crossbeam_channel::TryRecvError::Empty) => None,
                 }
             });
-            if let Some((path, exists)) = checked {
+            // Gone somewhere else while it was being checked (a slow server
+            // is exactly when one gives up and clicks another folder): the
+            // answer must not pull the view over there minutes later.
+            if tab.breadcrumb_path_check.as_ref().is_some_and(|check| check.from != tab.nav.current) {
+                tab.breadcrumb_path_check = None;
+                tab.breadcrumb_path_buffer = tab.nav.current.to_string_lossy().to_string();
+                exit_edit_mode = true;
+            } else if let Some((path, exists)) = checked {
                 tab.breadcrumb_path_check = None;
                 if exists {
                     action.nav_to = Some(path);
@@ -773,7 +780,11 @@ fn draw_breadcrumb_row_contents(
                                 crate::gui::windows::windowsoverrides::request_repaint();
                             }
                         });
-                        tab.breadcrumb_path_check = Some((new_path, rx));
+                        tab.breadcrumb_path_check = Some(PathCheck {
+                            target: new_path,
+                            from: tab.nav.current.clone(),
+                            rx,
+                        });
                     }
                 }
             } else if escape || (resp.lost_focus() && tab.breadcrumb_path_check.is_none()) {
@@ -1017,6 +1028,7 @@ fn draw_breadcrumb_row_contents(
                 .clicked()
             {
                 tab.breadcrumb_path_editing = true;
+                tab.breadcrumb_path_check = None;
                 tab.breadcrumb_path_buffer = tab.nav.current.to_string_lossy().to_string();
             }
         }

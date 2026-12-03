@@ -123,7 +123,7 @@ pub struct TabView {
     pub breadcrumb_path_error: bool,
     /// A path typed into the address bar whose existence is being checked in
     /// the background (the check waits on a server that isn't answering).
-    pub breadcrumb_path_check: Option<(PathBuf, crossbeam_channel::Receiver<bool>)>,
+    pub breadcrumb_path_check: Option<PathCheck>,
     pub breadcrumb_path_error_animation_time: f64,
     pub sort_column: crate::gui::utils::SortColumn,
     pub sort_ascending: bool,
@@ -343,6 +343,15 @@ pub struct ColumnEntry {
     /// `itemviewer_columns::read_column`). `items` stays as it was until
     /// they land, so a refresh never blanks a column that is already shown.
     pub loading: Option<ColumnLoad>,
+}
+
+pub struct PathCheck {
+    /// The path that was typed.
+    pub target: PathBuf,
+    /// Where the view was when it was submitted. An answer that arrives
+    /// after the user has gone somewhere else is no longer wanted.
+    pub from: PathBuf,
+    pub rx: crossbeam_channel::Receiver<bool>,
 }
 
 pub struct ColumnLoad {
