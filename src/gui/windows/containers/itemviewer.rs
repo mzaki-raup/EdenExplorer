@@ -37,7 +37,7 @@ use windows::Win32::Foundation::HWND;
 /// that same text would be actively misleading: the server has real shares,
 /// they just couldn't be listed (almost always a permissions problem on the
 /// server, not "no shares exist").
-fn network_share_empty_state_text(
+pub(crate) fn network_share_empty_state_text(
     i18n: &I18n,
     network_share_error: Option<network::ShareEnumError>,
 ) -> String {
@@ -46,6 +46,7 @@ fn network_share_empty_state_text(
             i18n.tr("network_share_access_denied")
         }
         Some(network::ShareEnumError::Other) => i18n.tr("network_share_enum_failed"),
+        Some(network::ShareEnumError::FolderNotOpened) => i18n.tr("folder_cannot_open"),
         None => i18n.tr("folder_is_empty"),
     }
 }
@@ -406,6 +407,7 @@ pub fn draw_item_viewer(
             palette,
             rename_state,
             is_loading,
+            network_share_error,
             settings_window.current_settings.double_click_navigates_up,
         )
         .or(action);
@@ -444,6 +446,7 @@ pub fn draw_item_viewer(
             active_tab_id,
             current_dir,
             is_loading,
+            network_share_error,
             is_search_view,
         )
         .or(action);
@@ -1267,7 +1270,12 @@ pub fn draw_item_viewer(
                                     action = Some(ItemViewerAction::OpenTerminal);
                                     ui.close();
                                 }
-                                if view.nav.current.is_dir()
+                                // (Not `is_dir()`: this closure runs every
+                                // frame the menu is open, and on a share
+                                // that is a network round trip each time.)
+                                if crate::core::fs::path_facts(&view.nav.current)
+                                    .flatten()
+                                    .is_some_and(|facts| facts.is_dir)
                                     && ui.button(i18n.tr("disk_usage_menu")).clicked()
                                 {
                                     action = Some(ItemViewerAction::Context(
@@ -1668,7 +1676,7 @@ fn draw_tag_row_background(
 /// Painted by hand because the empty states are drawn inside
 /// `centered_and_justified`, which gives each widget the whole area - two
 /// widgets there would each be stretched over it.
-fn draw_loading_placeholder(ui: &mut egui::Ui, i18n: &I18n) {
+pub(crate) fn draw_loading_placeholder(ui: &mut egui::Ui, i18n: &I18n) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, egui::Sense::hover());
     let center = rect.center();

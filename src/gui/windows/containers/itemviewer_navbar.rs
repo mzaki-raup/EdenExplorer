@@ -784,6 +784,7 @@ fn draw_breadcrumb_row_contents(
                             target: new_path,
                             from: tab.nav.current.clone(),
                             rx,
+                            started: std::time::Instant::now(),
                         });
                     }
                 }

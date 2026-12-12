@@ -2919,6 +2919,70 @@ PowerShell process) rather than the app's own code - if you're using the
   list itself: the first attempt used an x inside the app's *main* sidebar
   and scrolled that instead, which a screenshot showed at once.
 
+- **The freeze sweep above missed one, because it sorted calls by "is this
+  per frame?" and a call made *once per folder change* passed that test.**
+  Reported again a release later as "when user want to access network
+  folder, the apps seem like freeze a couple of seconds". With the docked
+  terminal pane open, `terminal_panel.rs` worked out the shell's start folder
+  with `usable_dir(dir)` - `dir.is_dir()` - on the UI thread each time the
+  folder changed, under a comment saying "checked once per folder rather
+  than on every frame". Once per folder *is* the navigation path, which is
+  the other half of the rule in Conventions. Measured on 1.23.3 against an
+  unreachable share: the window stopped answering 0.8 s after the click and
+  stayed hung for the whole 21 s; with the pane closed, the same click never
+  missed a ping, which is why the earlier verification passed. Fixed by
+  asking on a thread (`StartDir`); a shell asked for before the answer is in
+  waits in `pending_start`. **Two things to do differently: judge a disk
+  call by which thread runs it, never by how often; and repeat a freeze
+  measurement with every optional pane open** (terminal, preview, folder
+  tree, split) - each one is more code running on the same navigation.
+- **Two measuring traps from the same session.** (1) Windows remembers a
+  server that did not answer for a few minutes, so a second run against the
+  same dead address fails at once and proves nothing - the first "after"
+  run looked perfect for that reason alone. Use a fresh address for every
+  run (`\\10.255.255.2\share`, `.3`, ...; pin several in the test profile's
+  `ui_prefs.json` `network_places`). (2) With `SMTO_ABORTIFHUNG`, once
+  Windows has marked the window hung every further ping returns *instantly*
+  with no answer, so the log reads "NO ANSWER after 0 ms" hundreds of times.
+  That is the hang continuing, not fast replies - count the unanswered
+  pings and the time they span.
+- **"It does not freeze" is not the same as "it does not look frozen".** A
+  path typed into the address bar was already checked in the background -
+  the window answered every ping - but the only sign of it was a 14 px
+  spinner at the far end of the address bar while the old folder's list sat
+  there unchanged for twenty seconds. That reads as a freeze. The file view
+  and the status bar now say Loading while a typed path is being checked
+  (`PathCheck::started`, shown after `LOADING_WORTH_SAYING`). When work
+  moves to the background, check that the place the user is *looking at*
+  says so, not just that some widget does.
+- **The loading and could-not-open states were wired into Details only -
+  the "one view out of six" gap again, twice in one feature.** Gallery and
+  Preview said "This folder is empty" for the whole time a slow share was
+  still being listed, and every layout but Details said it again after the
+  open had failed (and Details itself said it for an ordinary folder that
+  could not be opened - only a `\\server` host had an error text). Neither
+  showed up in the first verification because it was run in Details. Fixed
+  with `ShareEnumError::FolderNotOpened`, set by `scan_dir_async`, read by
+  one shared `network_share_empty_state_text` in Details, Gallery and
+  Preview; the column browser reads its own folders, so its channel now
+  carries `None` for "could not open" (`ColumnEntry::unreadable`). **A
+  state a view can be in - loading, failed, empty - has to be checked in
+  every layout**: open the slow folder, then click through the layout icons
+  while it is still loading and again after it has failed.
+- **A click on a toolbar icon that had not been identified put two UAC
+  prompts on the owner's screen.** Looking for the docked terminal toggle
+  during the test above, the click went to the `>_` icon at x≈744 - that is
+  `ToolbarItem::Terminal`, *open an external terminal*, and the owner's
+  Windows Terminal profile starts elevated, so each click raised a
+  `consent.exe` prompt on their desktop. The docked pane is the next icon
+  (x≈772, a terminal inside a frame). Nothing was elevated - the prompts
+  were left alone and timed out - but an isolated copy only isolates the
+  app's own data: anything that launches another program (external
+  terminal, Open With, a custom context menu command, Properties) acts on
+  the real machine. Read `core/toolbar.rs`'s default order, or hover for
+  the tooltip and screenshot, before clicking an icon whose meaning is a
+  guess - and never answer or work around a UAC prompt; tell the owner.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not

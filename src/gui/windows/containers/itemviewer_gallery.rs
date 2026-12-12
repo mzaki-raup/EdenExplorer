@@ -64,6 +64,7 @@ pub fn draw_gallery_view(
     active_tab_id: u64,
     current_dir: PathBuf,
     is_loading: bool,
+    network_share_error: Option<crate::core::network::ShareEnumError>,
     // Items come from many folders (search results, flat view).
     is_search_view: bool,
 ) -> Option<ItemViewerAction> {
@@ -116,7 +117,12 @@ pub fn draw_gallery_view(
     if filtered_indices.is_empty() {
         let empty_rect = ui.available_rect_before_wrap();
         ui.centered_and_justified(|ui| {
-            ui.label(i18n.tr("folder_is_empty"));
+            // Still being listed is not the same as empty.
+            if is_loading && files.is_empty() {
+                crate::gui::windows::containers::itemviewer::draw_loading_placeholder(ui, i18n);
+            } else {
+                ui.label(crate::gui::windows::containers::itemviewer::network_share_empty_state_text(i18n, network_share_error));
+            }
         });
 
         // Both of these hang off this response because the populated-folder

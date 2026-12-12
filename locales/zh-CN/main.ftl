@@ -161,6 +161,7 @@ non_nftsdrive_fulllabel = 这是一个非 NTFS 驱动器。如果您想浏览它
 folder_is_empty = 此文件夹为空
 network_share_access_denied = 访问被拒绝 - 此电脑没有权限列出该服务器的共享文件夹
 network_share_enum_failed = 无法列出该服务器的共享文件夹
+folder_cannot_open = 无法打开此文件夹 - 它可能不可用，或者您没有权限
 unknown = 未知
 drag_items = 项目
 items_capital = 项目

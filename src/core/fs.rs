@@ -487,7 +487,12 @@ pub fn scan_dir_async(
 
         let handle = match open_directory_handle(&path) {
             Some(h) => h,
-            None => return,
+            None => {
+                // Not the same as empty, and the view should not say it is.
+                *network_share_error.lock().unwrap() =
+                    Some(network::ShareEnumError::FolderNotOpened);
+                return;
+            }
         };
 
         unsafe {

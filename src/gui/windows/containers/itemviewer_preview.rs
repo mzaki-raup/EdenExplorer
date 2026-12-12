@@ -90,6 +90,7 @@ pub fn draw_preview_view(
     palette: &ThemePalette,
     rename_state: &mut Option<RenameState>,
     is_loading: bool,
+    network_share_error: Option<crate::core::network::ShareEnumError>,
     // `settings.double_click_navigates_up`, passed in rather than read from a
     // `SettingsWindow` - the one piece of state this view, alone among the
     // four layouts, doesn't already take.
@@ -353,7 +354,16 @@ pub fn draw_preview_view(
 
                                 if filtered_indices.is_empty() {
                                     ui.add_space(8.0);
-                                    ui.weak(i18n.tr("folder_is_empty"));
+                                    // Still being listed is not the same as
+                                    // empty.
+                                    if is_loading && files.is_empty() {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Spinner::new().size(14.0));
+                                            ui.weak(i18n.tr("status_loading"));
+                                        });
+                                    } else {
+                                        ui.weak(crate::gui::windows::containers::itemviewer::network_share_empty_state_text(i18n, network_share_error));
+                                    }
                                 }
 
                                 // Bottom padding so the last item isn't
