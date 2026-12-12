@@ -412,6 +412,10 @@ pub fn draw_item_viewer(
             paste_enabled,
             settings_window,
             hwnd,
+            tags_state,
+            clipboard_set,
+            is_cut_mode,
+            is_search_view,
         )
         .or(action);
     }

@@ -8,13 +8,16 @@ use crate::gui::theme::ThemePalette;
 use crate::gui::utils::truncate_item_text;
 use crate::gui::windows::containers::enums::ItemViewerAction;
 use crate::gui::windows::containers::itemviewer_helper::{
-    BLOCKING_MODAL_MEMORY_ID, draw_empty_folder_context_menu, handle_editing_file_name,
-    handle_keyboard_navigation,
+    BLOCKING_MODAL_MEMORY_ID, draw_empty_folder_context_menu, handle_context_menu_actions,
+    handle_editing_file_name, handle_keyboard_navigation,
 };
-use crate::gui::windows::containers::structs::{ExplorerState, FindInPreviewState, RenameState};
+use crate::gui::windows::containers::structs::{
+    ExplorerState, FindInPreviewState, RenameState, TagsState,
+};
 use chrono::{DateTime, Local};
 use eframe::egui;
 use egui::TextBuffer;
+use egui::containers::{Popup, PopupCloseBehavior};
 use egui_extras::{Size, StripBuilder};
 use egui_phosphor::regular;
 use std::path::{Path, PathBuf};
@@ -96,6 +99,11 @@ pub fn draw_preview_view(
     paste_enabled: bool,
     settings_window: &crate::gui::windows::structs::SettingsWindow,
     hwnd: Option<windows::Win32::Foundation::HWND>,
+    tags_state: &mut TagsState,
+    clipboard_set: &std::collections::HashSet<PathBuf>,
+    is_cut_mode: bool,
+    // Items come from many folders (search results, flat view).
+    is_search_view: bool,
 ) -> Option<ItemViewerAction> {
     let double_click_navigates_up = settings_window.current_settings.double_click_navigates_up;
     preview_service.pump(ui.ctx());
@@ -370,6 +378,30 @@ pub fn draw_preview_view(
                                             ])
                                         });
                                     }
+
+                                    Popup::context_menu(&resp)
+                                        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                                        .show(|ui| {
+                                            handle_context_menu_actions(
+                                                ui,
+                                                i18n,
+                                                file,
+                                                is_selected,
+                                                paste_enabled,
+                                                false,
+                                                false,
+                                                is_cut_mode && clipboard_set.contains(&file.path),
+                                                &mut action,
+                                                palette,
+                                                explorer_state,
+                                                tags_state,
+                                                settings_window,
+                                                hwnd,
+                                                icon_cache,
+                                                is_search_view,
+                                                &mut files.iter().map(|f| (f.path.as_path(), f.is_dir)),
+                                            );
+                                        });
                                 }
 
                                 if filtered_indices.is_empty() {
