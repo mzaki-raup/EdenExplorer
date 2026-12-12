@@ -95,6 +95,9 @@ pub struct MainWindow {
     /// refresh in case the launched program never takes focus at all (e.g.
     /// a script that finishes before its console window would even show).
     pub(crate) pending_command_refreshes: Vec<std::time::Instant>,
+    /// Either trigger above has fired and the visible folders are to be
+    /// listed again, once no name is being typed.
+    pub(crate) refresh_wanted: bool,
     /// Paste (or cut-move) operations currently running via the
     /// robocopy-backed engine (`core::robocopy`), keyed by the notification
     /// id `paste_clipboard_native` created for each - see `PendingPaste`'s
@@ -112,6 +115,11 @@ pub struct MainWindow {
     /// Polled once per frame by `poll_pending_conflict_resolution`.
     pub(crate) pending_conflict_resolution:
         Option<crossbeam_channel::Receiver<crate::gui::windows::mainwindow_imp::ResolvedConflictPaste>>,
+    /// Pastes whose questions for the disk are being answered on another
+    /// thread, oldest first - see `begin_paste`. Carried on once a frame by
+    /// `poll_paste_preps`.
+    pub(crate) pending_paste_preps:
+        std::collections::VecDeque<crate::gui::windows::mainwindow_imp::PastePrep>,
     /// A Send To batch copying the same selection to every folder in a
     /// group, one destination at a time - see `PendingSendTo`'s doc comment
     /// in `mainwindow_imp.rs`. Advanced by `advance_send_to_queue`, which
@@ -470,9 +478,11 @@ impl Default for MainWindow {
             min_tab_width: crate::core::indexer::load_tab_layout().min_tab_width,
             was_window_focused: true,
             pending_command_refreshes: Vec::new(),
+            refresh_wanted: false,
             pending_robocopy_pastes: HashMap::new(),
             pending_paste_conflict: None,
             pending_conflict_resolution: None,
+            pending_paste_preps: Default::default(),
             pending_send_to: None,
             pending_bulk_rename: None,
             pending_compress_jobs: HashMap::new(),
@@ -695,7 +705,7 @@ impl eframe::App for MainWindow {
         // other way to notice a change like that made outside itself.
         let is_focused = ui.input(|i| i.focused);
         if is_focused && !self.was_window_focused {
-            self.load_active_tab_views();
+            self.refresh_wanted = true;
         }
         self.was_window_focused = is_focused;
 
@@ -714,12 +724,18 @@ impl eframe::App for MainWindow {
             self.pending_command_refreshes = still_pending;
 
             if !due.is_empty() {
-                self.load_active_tab_views();
+                self.refresh_wanted = true;
             }
             if let Some(next) = self.pending_command_refreshes.iter().min() {
                 ui.ctx()
                     .request_repaint_after(next.saturating_duration_since(now));
             }
+        }
+
+        // Held while a name is being typed, for the reason given below.
+        if self.refresh_wanted && self.rename_state.is_none() {
+            self.refresh_wanted = false;
+            self.refresh_active_tab_in_place();
         }
 
         // A folder watched after a custom context menu command actually
@@ -1896,6 +1912,8 @@ impl eframe::App for MainWindow {
             }
         }
 
+        self.end_rename_that_left_the_screen(ui.ctx());
+
         if pending_action.is_none() {
             if let Some(command) = self
                 .dragdrop
@@ -1958,6 +1976,7 @@ impl eframe::App for MainWindow {
         if draw_tag_picker_popup(ui.ctx(), &self.i18n, &palette, &mut self.tags_state) {
             tags_changed = true;
         }
+        self.poll_paste_preps(ui.ctx());
         self.poll_pending_paste();
         self.poll_pending_conflict_resolution();
         self.poll_pending_compress();

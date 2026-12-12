@@ -192,6 +192,16 @@ impl NotificationsState {
 
     /// Labels an existing entry (and so its toast, which reads the same
     /// entry) as the result of an Undo or Redo.
+    /// Takes back an entry for something that turned out not to start: a
+    /// paste held for the name-conflict dialog (whose answer starts its own
+    /// entry), or one with nothing left to copy.
+    pub fn discard_operation(&mut self, id: u64) {
+        self.operations.retain(|op| op.id != id);
+        if self.active_toast.as_ref().is_some_and(|toast| toast.op_id == id) {
+            self.active_toast = None;
+        }
+    }
+
     pub fn mark_history(&mut self, id: u64, action: HistoryAction) {
         if let Some(op) = self.operations.iter_mut().find(|op| op.id == id) {
             op.history = Some(action);

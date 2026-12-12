@@ -277,7 +277,9 @@ pub fn draw_gallery_view(
                                     + egui::vec2(col as f32 * col_pitch, row as f32 * row_pitch),
                                 egui::vec2(tile_width, tile_height),
                             );
-                            ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+                            if !explorer_state.pending_selection_quiet {
+                                ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+                            }
 
                             explorer_state.selected_paths.clear();
                             explorer_state.selected_paths.insert(target_path.clone());
@@ -489,6 +491,7 @@ pub fn draw_gallery_view(
                                     hwnd,
                                     icon_cache,
                                     is_search_view,
+                                    &mut files.iter().map(|f| (f.path.as_path(), f.is_dir)),
                                 );
                             });
                     }

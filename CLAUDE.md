@@ -2983,6 +2983,128 @@ PowerShell process) rather than the app's own code - if you're using the
   the tooltip and screenshot, before clicking an icon whose meaning is a
   guess - and never answer or work around a UAC prompt; tell the owner.
 
+- **A copy of a few thousand files did not freeze the app - it failed
+  outright, and that hid behind the freeze report.** Reported as "when
+  copying multiple file, it will freeze the apps too". Reproducing it with
+  3,003 items on the installed build gave a notification reading **Failed**
+  and nothing copied: `core::robocopy` passes file names on robocopy's
+  command line, and 3,000 of them are longer than the 32,767 characters
+  `CreateProcess` accepts, so the process never started. A test with fifty
+  files would have shown only the freeze. `build_jobs` now batches a
+  folder's files under `FILE_LIST_BUDGET`. **When a report says "slow" or
+  "freezes" for *many* items, try it with thousands, and read what the
+  result actually says** - a limit that turns slow into broken sits well
+  past the size anyone tests with. The freeze itself was three things
+  (`exists()` per item, `metadata` per item, and a listing of the
+  destination, all on the UI thread before the copy began) and they now run
+  in `begin_paste`'s thread. Any new "put these items in that folder" path
+  goes through `begin_paste`, never straight to `finish_robocopy_paste`.
+- **Selecting what a paste created searched the file list once per item.**
+  With the copy itself fixed, one continuous responsiveness timer over the
+  whole operation showed a single 537 ms stall at the very end: the Details
+  view matched each pending path with `iter().position(...)` over the
+  filtered list, 3,003 times over 3,003 rows, on the frame the scan landed.
+  One `HashMap` pass fixed it. Two habits: measure a long operation with
+  **one timer from start to finish** (separate timers around "the paste"
+  and "the navigation" had both looked fine), and treat any `position`/
+  `contains` inside a loop over a selection as quadratic until shown
+  otherwise - select-all makes the selection as long as the list.
+- **`rename_state` is one value for the whole window, and only the edit box
+  can end it - so a box that is not drawn strands it, silently.** While it
+  is `Some`, `poll_click_to_rename` returns early, `handle_global_actions`
+  returns before even the filter's own Escape handling, and
+  `pending_dir_refresh` is parked. The box stops being drawn whenever its
+  row does: scrolled out of a virtualized table, hidden by a type-to-filter,
+  its folder navigated away from, or (a new folder made while a filter was
+  on) never drawn at all. Nothing on screen says a rename is still open, and
+  every later click-pause-click does nothing - the user's "i click a
+  file/folder to rename, and try to click again, nothing happens". Fixed by
+  recording the frame the box was last drawn in (`RenameState::drawn_frame`)
+  and ending the rename from `MainWindow::ui` when a frame passes without it
+  (`end_rename_that_left_the_screen`). **For any modal-ish state that only
+  its own widget can clear, ask what clears it when that widget is not
+  drawn** - the same shape as the drag state that only its drop handler
+  cleared, recorded above.
+- **The oldest automatic reload in the app was never checked against the
+  rule this file wrote down for the newest one.** The `dir_watch` entry
+  above ends "if another automatic reload is ever added here, check it
+  against both" (an edit in progress, and the selection). The reload on the
+  window regaining focus predates it, used `load_active_tab_views` (which
+  clears the selection), and fires *because of a rename*: the window loses
+  and regains focus for an instant while Windows performs it. So a moment
+  after the renamed item was selected, the folder was listed again and the
+  selection was gone - and the next click of the rename gesture only
+  selected the item. It is intermittent (both focus changes inside one
+  frame and nothing happens), which is why it was reported as "sometimes"
+  and why one logging run reproduced it and the next did not. Now
+  `refresh_active_tab_in_place`: selection kept, no scroll
+  (`pending_selection_quiet`), held while a name is being typed. **When a
+  rule about a class of code is written down, grep for the existing members
+  of that class the same day.** What found it: a temporary block in
+  `MainWindow::ui` printing selection / pending selection / loading / file
+  count / rename-open whenever the line changed, plus the caller of every
+  `load_view_with_fallback` - the log showed `sel=[x]` followed 100 ms later
+  by a load nobody had asked for. Print state transitions before theorising;
+  two earlier theories here (a missing repaint, the filter cache) were both
+  wrong.
+- **The empty-folder context menu was missing from the Preview layout and
+  from most of the column browser - "one view out of six" a fourth time.**
+  `draw_empty_folder_context_menu` was called from Details, Gallery and each
+  column's own background. Preview had no background menu of any kind, and
+  an empty folder in the column browser is one 180 px column with the rest
+  of the pane belonging to nothing (the same dead space the double-click
+  entry above found). For a "this works on the background" feature, the
+  check is a grep for the helper and a count against the six layouts, then a
+  right-click in the middle of the pane in each.
+- **Posted mouse clicks (`PostMessage`) were being dropped by a race, and
+  this is very likely what several "clicks stopped working" entries above
+  were.** winit answers a `WM_MOUSEMOVE` by calling `TrackMouseEvent`; with
+  the real cursor somewhere else, Windows queues `WM_MOUSELEAVE` at once. If
+  that is read before the posted button-down, egui has no pointer position
+  and the press lands nowhere. A pause between the move and the press (the
+  80 ms `click.ps1` used) makes it lose the race almost every time on a
+  window the real cursor is not over. What works: post move, press and
+  release back-to-back from one compiled C# method, and make the first move
+  **one pixel off** the target followed by a move to it - winit ignores a
+  move to the position it saw last, so a second click on the same spot (the
+  rename gesture) otherwise arrives with no move at all. `click.ps1` now
+  does this.
+- **A right-click posted that way still opens no menu, because the pointer
+  is "gone" again in the same frame** and `Popup::context_menu` needs a
+  pointer position to anchor to. For right-click tests the real cursor has
+  to be over the test window: move it there
+  (`[System.Windows.Forms.Cursor]::Position`), right-click, and put it back
+  afterwards. Before concluding a menu is missing, right-click something
+  whose menu is known to work.
+- **A reproduction that only happens under the harness is not the bug.** The
+  rename box "not opening while the pointer is still" was reproduced
+  repeatedly, explained with a plausible theory (a repaint requested too
+  early in the frame), fixed, and re-tested - and was the dropped
+  same-spot click from the entry above. The change was reverted. The tell
+  that was ignored: the installed build "failed" identically, in a scenario
+  the owner uses daily without complaint. **Run the reproduction on the
+  unmodified build first; if a basic gesture fails there too, suspect the
+  input before the app.** A copy of the installed exe beside its own
+  `EdenExplorerData` folder makes that a one-minute check.
+- **More harness traps from the same session.** `SendKeys` `%d` (Alt+D) can
+  leak a "d" into the type-to-filter when Alt is released in the same
+  frame, leaving a filter that hides items for every later step - start the
+  copy directly on the folder under test instead of navigating to it. Text
+  sent in one `SendKeys` call loses characters across a focus hand-over;
+  send one key per step, and a harmless `{ESC}` first because the first key
+  after a launch can be dropped. `{ENTER}` on a selected *file* opens
+  Windows' Open With dialog, which then holds the foreground and fails
+  every later focus check - only press it on a row known to be a folder or
+  with a rename box confirmed open (close a stray `OpenWith.exe` by its
+  process id). Two test copies running at once break the focus helper for
+  the second. A typed address that cannot be reached never becomes the
+  current folder, so "go to a dead share, then paste" tested nothing the
+  first time - the paste went to the address field; pin the address in the
+  test profile's `ui_prefs.json` `network_places` and click it in the
+  sidebar. A debug exe copied away from its `.pdb` prints `<unknown>`
+  backtraces. And `sed -i` under Git Bash rewrites a CRLF file as LF - never
+  use it on this repository's sources.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not

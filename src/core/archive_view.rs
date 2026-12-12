@@ -39,29 +39,51 @@ pub fn is_browsable_archive(path: &Path) -> bool {
 /// below it (empty for the archive's top level). Cheap for ordinary
 /// paths: the file system is only asked when a component is named like an
 /// archive.
+///
+/// Waits for the disk, so it is for background threads; the UI thread uses
+/// [`split_known`].
 pub fn split(path: &Path) -> Option<(PathBuf, Vec<String>)> {
+    split_with(path, |candidate| Some(candidate.is_file())).flatten()
+}
+
+/// [`split`] for the UI thread: it never waits. The outer `None` means the
+/// disk has not said yet whether a component named like an archive is a file
+/// or a folder - it is being asked in the background, and a repaint follows
+/// the answer.
+pub fn split_known(path: &Path) -> Option<Option<(PathBuf, Vec<String>)>> {
+    split_with(path, crate::core::fs::is_file_known)
+}
+
+fn split_with(
+    path: &Path,
+    is_file: impl Fn(&Path) -> Option<bool>,
+) -> Option<Option<(PathBuf, Vec<String>)>> {
     let names_archive = path.components().any(|c| c.as_os_str().to_str().is_some_and(browsable_name));
     if !names_archive {
-        return None;
+        return Some(None);
     }
     for ancestor in path.ancestors() {
         let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) else { continue };
-        if browsable_name(name) && ancestor.is_file() {
-            let inner = path
-                .strip_prefix(ancestor)
-                .ok()?
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect();
-            return Some((ancestor.to_path_buf(), inner));
+        if browsable_name(name) && is_file(ancestor)? {
+            let Ok(inner) = path.strip_prefix(ancestor) else {
+                return Some(None);
+            };
+            let inner = inner.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            return Some(Some((ancestor.to_path_buf(), inner)));
         }
     }
-    None
+    Some(None)
 }
 
 /// True for a path inside an archive (not the archive file itself).
 pub fn is_inside_archive(path: &Path) -> bool {
     split(path).is_some_and(|(archive, _)| archive != path)
+}
+
+/// [`is_inside_archive`] for the UI thread: `false` until the disk has
+/// answered (see [`split_known`]).
+pub fn is_inside_archive_known(path: &Path) -> bool {
+    split_known(path).flatten().is_some_and(|(archive, _)| archive != path)
 }
 
 type Cache = HashMap<PathBuf, (SystemTime, u64, Arc<Vec<ArchiveItem>>, u64)>;

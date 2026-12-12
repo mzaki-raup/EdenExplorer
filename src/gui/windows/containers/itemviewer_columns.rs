@@ -415,6 +415,22 @@ fn draw_columns_core(
                     if double_click_navigates_up && column_bg.double_clicked() {
                         navigate_up = true;
                     }
+                    // A folder with nothing in it is one narrow column, and
+                    // its own menu (below) covers only that column. The wide
+                    // space beside it is where a right-click actually lands.
+                    if col_idx + 1 == column_count && column.items.is_empty() && column.loading.is_none() {
+                        draw_empty_folder_context_menu(
+                            i18n,
+                            palette,
+                            &column_bg,
+                            &column.path,
+                            paste_enabled,
+                            settings_window,
+                            explorer_state,
+                            hwnd,
+                            &mut context_menu_action,
+                        );
+                    }
 
                     ui.allocate_ui_with_layout(
                         egui::vec2(column_width, ui.available_height()),
@@ -477,7 +493,9 @@ fn draw_columns_core(
                                             .as_deref()
                                             == Some(std::slice::from_ref(&item.path))
                                         {
-                                            resp.scroll_to_me(Some(egui::Align::Center));
+                                            if !explorer_state.pending_selection_quiet {
+                                                resp.scroll_to_me(Some(egui::Align::Center));
+                                            }
                                             explorer_state.pending_selection_paths = None;
                                         }
 
@@ -652,6 +670,7 @@ fn draw_columns_core(
                                                     hwnd,
                                                     icon_cache,
                                                     false,
+                                                    &mut column.items.iter().map(|i| (i.path.as_path(), i.is_dir)),
                                                 );
                                             });
                                     }

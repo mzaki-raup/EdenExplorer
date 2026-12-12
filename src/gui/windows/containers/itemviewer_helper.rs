@@ -465,13 +465,20 @@ fn draw_send_to_menu(
     );
 }
 
-/// Which of `paths` are folders - asked once per selection, and remembered
-/// while the same selection's menu stays open.
+/// Which of `paths` are folders, taken from `listing` - what the view
+/// drawing the menu already knows about its own items - once per selection,
+/// and remembered while the same selection's menu stays open.
 ///
-/// The menu is redrawn every frame and used to ask the disk about every
-/// selected item several times on each one: with a thousand files selected
-/// that was thousands of calls a frame, and the open menu crawled.
-fn selection_dirs(ctx: &egui::Context, paths: &[PathBuf]) -> std::sync::Arc<Vec<bool>> {
+/// The disk is not asked. It used to be, once per selected item on the UI
+/// thread whenever a menu opened: unnoticeable on a local disk, and on a
+/// share that had stopped answering the window froze for as long as Windows
+/// took to give up on each one. A path the listing does not have counts as a
+/// file.
+fn selection_dirs(
+    ctx: &egui::Context,
+    paths: &[PathBuf],
+    listing: &mut dyn Iterator<Item = (&std::path::Path, bool)>,
+) -> std::sync::Arc<Vec<bool>> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     paths.hash(&mut hasher);
@@ -483,7 +490,13 @@ fn selection_dirs(ctx: &egui::Context, paths: &[PathBuf]) -> std::sync::Arc<Vec<
     {
         return dirs;
     }
-    let dirs = std::sync::Arc::new(paths.iter().map(|path| path.is_dir()).collect::<Vec<_>>());
+    let known: HashMap<&std::path::Path, bool> = listing.collect();
+    let dirs = std::sync::Arc::new(
+        paths
+            .iter()
+            .map(|path| known.get(path.as_path()).copied().unwrap_or(false))
+            .collect::<Vec<_>>(),
+    );
     ctx.data_mut(|data| data.insert_temp(id, (key, std::sync::Arc::clone(&dirs))));
     dirs
 }
@@ -505,6 +518,9 @@ pub fn handle_context_menu_actions(
     hwnd: Option<HWND>,
     icon_cache: &IconCache,
     is_search_view: bool,
+    // Every item the view is showing and whether it is a folder (see
+    // `selection_dirs`).
+    listing: &mut dyn Iterator<Item = (&std::path::Path, bool)>,
 ) {
     // Apply context-menu-specific typography
     apply_eden_visual_overrides(ui, _palette);
@@ -590,7 +606,7 @@ pub fn handle_context_menu_actions(
     if context_paths
         .first()
         .and_then(|p| p.parent())
-        .is_some_and(|dir| crate::core::archive_view::split(dir).is_some())
+        .is_some_and(|dir| crate::core::archive_view::split_known(dir).flatten().is_some())
     {
         use crate::gui::windows::containers::enums::ExtractChoice;
         if context_paths.len() == 1
@@ -674,7 +690,7 @@ pub fn handle_context_menu_actions(
 
     // --- NORMAL FILE VIEW ---
 
-    let is_dir = selection_dirs(ui.ctx(), &context_paths);
+    let is_dir = selection_dirs(ui.ctx(), &context_paths, listing);
 
     // Determine if "Open in new tab" should be enabled
     // Enable only if a single path is selected
@@ -1659,6 +1675,7 @@ pub fn handle_editing_file_name(
     if rename_state.path != file.path {
         return None;
     }
+    rename_state.drawn_frame = Some(ui.ctx().cumulative_frame_nr());
 
     let mut action: Option<ItemViewerAction> = None;
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
@@ -1870,7 +1887,6 @@ pub fn handle_global_actions(
 ) -> Option<ItemViewerAction> {
     let filtered_indices = &filter_state.cached_indices;
     let mut action: Option<ItemViewerAction> = None;
-
     let is_text_edit_active = tabbar_action
         .as_ref()
         .is_some_and(|t| t.is_breadcrumb_path_edit_active);
@@ -2960,12 +2976,18 @@ pub fn poll_click_to_rename(
     let Some(file) = files.iter().find(|f| f.path == path) else {
         return;
     };
+    // Nothing inside an archive can be renamed. Opening the box there left
+    // it with no way to close: the rename it asks for is refused.
+    if crate::core::archive_view::split_known(&path).flatten().is_some() {
+        return;
+    }
 
     *rename_state = Some(RenameState {
         path: file.path.clone(),
         new_name: file.name.clone(),
         should_focus: true,
         validation_error_show: false,
+        drawn_frame: None,
     });
 }
 

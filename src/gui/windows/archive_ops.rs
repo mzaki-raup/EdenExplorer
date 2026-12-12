@@ -63,7 +63,7 @@ impl MainWindow {
     pub(crate) fn extract_archive_entries(&mut self, paths: Vec<PathBuf>, choice: ExtractChoice) {
         let mut by_archive: HashMap<PathBuf, Vec<Vec<String>>> = HashMap::new();
         for path in &paths {
-            if let Some((archive, inner)) = crate::core::archive_view::split(path)
+            if let Some((archive, inner)) = crate::core::archive_view::split_known(path).flatten()
                 && !inner.is_empty()
                 && let Some(parts) = crate::core::extract::safe_parts(&inner.join("/"))
             {
