@@ -330,7 +330,8 @@ fn draw_columns_core(
         let Some(load) = &column.loading else { continue };
         match load.rx.try_recv() {
             Ok(items) => {
-                column.items = items;
+                column.unreadable = items.is_none();
+                column.items = items.unwrap_or_default();
                 column.loading = None;
             }
             Err(crossbeam_channel::TryRecvError::Disconnected) => column.loading = None,
@@ -668,7 +669,11 @@ fn draw_columns_core(
                                         }
                                     } else if column.items.is_empty() {
                                         ui.add_space(8.0);
-                                        ui.weak(i18n.tr("folder_is_empty"));
+                                        ui.weak(i18n.tr(if column.unreadable {
+                                            "folder_cannot_open"
+                                        } else {
+                                            "folder_is_empty"
+                                        }));
 
                                         // This column has no items to
                                         // right-click, and (unlike every
@@ -814,6 +819,7 @@ fn load_column(path: &Path) -> ColumnEntry {
         path: path.to_path_buf(),
         items: Vec::new(),
         loading: Some(read_column(path)),
+        unreadable: false,
     }
 }
 
@@ -835,34 +841,33 @@ fn read_column(path: &Path) -> ColumnLoad {
     }
 }
 
-fn read_column_items(path: &Path) -> Vec<ColumnItem> {
+/// `None` when the folder could not be opened at all.
+fn read_column_items(path: &Path) -> Option<Vec<ColumnItem>> {
     let mut items = Vec::new();
 
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
+    for entry in std::fs::read_dir(path).ok()?.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
 
-            let name = entry.file_name().to_string_lossy().to_string();
-            let is_hidden = metadata
-                .file_attributes()
-                & 0x2 // FILE_ATTRIBUTE_HIDDEN
-                != 0;
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_hidden = metadata
+            .file_attributes()
+            & 0x2 // FILE_ATTRIBUTE_HIDDEN
+            != 0;
 
-            items.push(ColumnItem {
-                name,
-                path: entry.path(),
-                is_dir: metadata.is_dir(),
-                is_hidden,
-            });
-        }
+        items.push(ColumnItem {
+            name,
+            path: entry.path(),
+            is_dir: metadata.is_dir(),
+            is_hidden,
+        });
     }
 
     // Folders first, then case-insensitive name. `sort_by_cached_key`
     // lowercases each name once, instead of twice per comparison.
     items.sort_by_cached_key(|item| (!item.is_dir, item.name.to_ascii_lowercase()));
-    items
+    Some(items)
 }
 
 #[cfg(test)]
@@ -886,7 +891,8 @@ mod tests {
             .expect("a new column is loading")
             .rx
             .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the read finishes");
+            .expect("the read finishes")
+            .expect("the folder opens");
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "zeta", "A.txt", "b.txt"]);
         assert!(items[0].is_dir && !items[2].is_dir);
@@ -895,14 +901,20 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_cannot_be_read_gives_an_empty_column_rather_than_none() {
+    fn a_folder_that_cannot_be_opened_is_told_apart_from_an_empty_one() {
         let missing = std::env::temp_dir().join(format!("eden_columns_missing_{}", std::process::id()));
-        let items = load_column(&missing)
-            .loading
-            .unwrap()
-            .rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the read finishes");
-        assert!(items.is_empty());
+        let read = |path: &Path| {
+            load_column(path)
+                .loading
+                .unwrap()
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the read finishes")
+        };
+        assert!(read(&missing).is_none());
+
+        std::fs::create_dir_all(&missing).unwrap();
+        assert_eq!(read(&missing).map(|items| items.len()), Some(0));
+        let _ = std::fs::remove_dir_all(&missing);
     }
 }

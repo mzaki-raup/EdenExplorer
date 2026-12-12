@@ -163,6 +163,7 @@ non_nftsdrive_fulllabel = Ini adalah drive non-NTFS. Silakan mount terlebih dahu
 folder_is_empty = Folder ini kosong
 network_share_access_denied = Akses ditolak - PC ini tidak punya izin untuk melihat daftar folder bersama server ini
 network_share_enum_failed = Gagal memuat daftar folder bersama server ini
+folder_cannot_open = Tidak dapat membuka folder ini - mungkin tidak tersedia, atau Anda tidak memiliki izin
 unknown = Tidak diketahui
 drag_items = Beberapa item
 items_capital = Item

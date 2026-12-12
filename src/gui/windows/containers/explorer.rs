@@ -9,7 +9,8 @@ use crate::gui::windows::containers::itemviewer_navbar::{
     ADDRESS_BAR_TOTAL_HEIGHT, TOOLBAR_ROW_VERTICAL_PADDING, draw_itemviewer_navigation_bar,
 };
 use crate::gui::windows::containers::structs::{
-    FavoriteItem, ItemViewerDisplayMode, ItemViewerNavBarAction, RenameState, TabView, TagsState,
+    FavoriteItem, ItemViewerDisplayMode, ItemViewerNavBarAction, LOADING_WORTH_SAYING, RenameState,
+    TabView, TagsState,
 };
 use crate::gui::windows::settings::draw_settings_page;
 use crate::gui::windows::structs::{SettingsWindow, ThemeCustomizer};
@@ -162,7 +163,20 @@ pub fn draw_tab_content(
             strip.cell(|ui| {
                 let content_rect = ui.max_rect();
 
-                if is_settings_view {
+                // A path typed into the address bar that is still being
+                // looked for (a share whose server is slow to answer): say
+                // so here, rather than leave the folder being left on screen
+                // as if nothing had been asked.
+                let typed_path_wait = view.breadcrumb_path_check.as_ref().map(|check| check.started.elapsed());
+                if let Some(waited) = typed_path_wait
+                    && waited < LOADING_WORTH_SAYING
+                {
+                    ui.ctx().request_repaint_after(LOADING_WORTH_SAYING - waited);
+                }
+
+                if typed_path_wait.is_some_and(|waited| waited >= LOADING_WORTH_SAYING) {
+                    crate::gui::windows::containers::itemviewer::draw_loading_placeholder(ui, i18n);
+                } else if is_settings_view {
                     let (action, tags_item_action) = draw_settings_page(
                         ui,
                         settings_window,
@@ -735,7 +749,6 @@ enum LoadingStatus {
 /// saying (see `LOADING_WORTH_SAYING`).
 fn loading_status(view: &TabView, ctx: &egui::Context) -> Option<LoadingStatus> {
     use crate::gui::windows::containers::structs::ItemViewerDisplayMode;
-    use crate::gui::windows::containers::structs::LOADING_WORTH_SAYING;
 
     let column_load = matches!(
         view.display_mode,
@@ -743,16 +756,26 @@ fn loading_status(view: &TabView, ctx: &egui::Context) -> Option<LoadingStatus> 
     )
     .then(|| view.columns_view_state.columns.iter().filter_map(|c| c.loading.as_ref()).map(|l| l.started).min())
     .flatten();
-    let started = if view.is_loading { view.load_started_at } else { column_load };
+    // A path typed into the address bar, still being looked for: the list
+    // on screen belongs to the folder being left, so there is no count.
+    let typed_path = view.breadcrumb_path_check.as_ref().map(|check| check.started);
+    let started = if typed_path.is_some() {
+        typed_path
+    } else if view.is_loading {
+        view.load_started_at
+    } else {
+        column_load
+    };
 
-    if view.is_loading || column_load.is_some() {
+    if typed_path.is_some() || view.is_loading || column_load.is_some() {
         if let Some(waited) = started.map(|s| s.elapsed())
             && waited < LOADING_WORTH_SAYING
         {
             ctx.request_repaint_after(LOADING_WORTH_SAYING - waited);
             return None;
         }
-        return Some(LoadingStatus::Listing(if view.is_loading { view.files.len() } else { 0 }));
+        let listed = if typed_path.is_none() && view.is_loading { view.files.len() } else { 0 };
+        return Some(LoadingStatus::Listing(listed));
     }
     view.size_scan_started_at
         .is_some_and(|s| s.elapsed() >= LOADING_WORTH_SAYING)

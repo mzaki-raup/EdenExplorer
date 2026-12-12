@@ -201,6 +201,7 @@ non_nftsdrive_fulllabel = This is a non-NTFS drive. Please mount it first if you
 folder_is_empty = This folder is empty
 network_share_access_denied = Access denied - this PC doesn't have permission to list this server's shares
 network_share_enum_failed = Couldn't list this server's shares
+folder_cannot_open = Couldn't open this folder - it may be unavailable, or you may not have permission
 unknown = Unknown
 drag_items = Multiple Items
 items_capital = Items

@@ -97,7 +97,43 @@ pub struct TerminalPanels {
     /// The folder each tab's shell was last sent to (Follow Folder).
     followed: HashMap<u64, PathBuf>,
     /// The folder last drawn for, and where shells start for it.
-    start_dir: Option<(PathBuf, PathBuf)>,
+    start_dir: Option<StartDir>,
+    /// A shell asked for in a tab while that was still being found out.
+    pending_start: HashMap<u64, ShellProfile>,
+}
+
+/// Where shells start for the folder on the left: the folder itself when the
+/// local filesystem can open it, else the home folder.
+///
+/// Found on its own thread. Whether a path is a folder is one question to the
+/// disk - a network round trip for a folder on a share, and seconds when the
+/// server is slow to answer - and it was asked from here at every navigation
+/// with the pane open, freezing the window for exactly that long.
+struct StartDir {
+    for_dir: PathBuf,
+    /// `None` until the answer is in.
+    usable: Option<PathBuf>,
+    rx: crossbeam_channel::Receiver<PathBuf>,
+}
+
+impl StartDir {
+    fn ask(dir: &Path) -> Self {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let probe = dir.to_path_buf();
+        std::thread::spawn(move || {
+            if tx.send(usable_dir(&probe)).is_ok() {
+                crate::gui::windows::windowsoverrides::request_repaint();
+            }
+        });
+        Self { for_dir: dir.to_path_buf(), usable: None, rx }
+    }
+
+    fn known(&mut self) -> Option<PathBuf> {
+        if self.usable.is_none() {
+            self.usable = self.rx.try_recv().ok();
+        }
+        self.usable.clone()
+    }
 }
 
 impl TerminalPanels {
@@ -187,6 +223,7 @@ impl TerminalPanels {
             self.tabs_seen = seen;
             self.panels.retain(|id, _| tabs.contains(id));
             self.open.retain(|id| tabs.contains(id));
+            self.pending_start.retain(|id, _| tabs.contains(id));
             self.wsl.retain(|id, _| tabs.contains(id));
             self.auto_opened.retain(|id| tabs.contains(id));
             self.want_profile.retain(|id, _| tabs.contains(id));
@@ -269,16 +306,11 @@ impl TerminalPanels {
         let input = std::mem::take(&mut self.input);
         let panel = self.panels.entry(tab).or_default();
         let dark = ui.visuals().dark_mode;
-        // (Checked once per folder: on a network or WSL folder each check
-        // is a round trip, too slow to repeat every frame.)
-        let start_dir = match &self.start_dir {
-            Some((for_dir, usable)) if for_dir == dir => usable.clone(),
-            _ => {
-                let usable = usable_dir(dir);
-                self.start_dir = Some((dir.to_path_buf(), usable.clone()));
-                usable
-            }
-        };
+        // Asked once per folder, in the background; `None` until it answers.
+        if self.start_dir.as_ref().is_none_or(|start| start.for_dir != dir) {
+            self.start_dir = Some(StartDir::ask(dir));
+        }
+        let start_dir = self.start_dir.as_mut().and_then(StartDir::known);
 
         // --- Splitter: drag to resize (the top edge, or the left one beside the files) ---
         let splitter = if layout.side {
@@ -323,6 +355,7 @@ impl TerminalPanels {
         let mut start_profile: Option<ShellProfile> = None;
         let mut go_to_folder = false;
         let mut hide = false;
+        let shell_waiting = self.pending_start.contains_key(&tab);
         ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink2(egui::vec2(6.0, 3.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -391,6 +424,12 @@ impl TerminalPanels {
                     }
                 });
                 menu.0.on_hover_text(i18n.tr("terminal_new_shell"));
+                // A shell that was asked for and is waiting for its start folder:
+                // without this, choosing one on a slow share shows nothing at all
+                // until the share answers.
+                if shell_waiting {
+                    ui.add(egui::Spinner::new().size(palette.text_size)).on_hover_text(i18n.tr("status_loading"));
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let icon_button = |ui: &mut egui::Ui, icon: &str, tip: String| {
@@ -475,6 +514,10 @@ impl TerminalPanels {
                 None => start_profile = list.iter().find(|p| p.id == id).cloned(),
             }
         }
+        // A shell that was waiting for its start folder.
+        if start_profile.is_none() && start_dir.is_some() {
+            start_profile = self.pending_start.remove(&tab);
+        }
         // A folder on a server that offers a shell runs *that server's*
         // shell, not a local one. Checked before the default below so
         // opening the pane on a remote folder never starts cmd.exe instead.
@@ -510,6 +553,7 @@ impl TerminalPanels {
                 }
             }
             start_profile = None;
+            self.pending_start.remove(&tab);
         }
 
         // Start a shell: the picked one, or the default when the pane is empty.
@@ -522,15 +566,23 @@ impl TerminalPanels {
             start_profile = terminal_shells::default_shell(list, prefs.default_shell.as_deref()).cloned();
         }
         if let Some(profile) = start_profile {
-            self.followed.remove(&tab);
-            match TerminalSession::start(&profile, &start_dir, cols, rows, cell, repaint.clone()) {
-                Ok(session) => {
-                    panel.sessions.push(session);
-                    panel.active = panel.sessions.len() - 1;
-                    panel.error = None;
-                    self.focus_next = true;
+            match &start_dir {
+                // Where it starts isn't known yet: it starts when it is.
+                None => {
+                    self.pending_start.insert(tab, profile);
                 }
-                Err(err) => panel.error = Some(err),
+                Some(start_dir) => {
+                    self.followed.remove(&tab);
+                    match TerminalSession::start(&profile, start_dir, cols, rows, cell, repaint.clone()) {
+                        Ok(session) => {
+                            panel.sessions.push(session);
+                            panel.active = panel.sessions.len() - 1;
+                            panel.error = None;
+                            self.focus_next = true;
+                        }
+                        Err(err) => panel.error = Some(err),
+                    }
+                }
             }
         }
 
@@ -539,6 +591,7 @@ impl TerminalPanels {
             let message = match (&panel.error, shells) {
                 (Some(err), _) => err.clone(),
                 (None, None) => i18n.tr("terminal_finding_shells"),
+                (None, Some(_)) if self.pending_start.contains_key(&tab) => i18n.tr("status_loading"),
                 (None, Some(_)) => i18n.tr("terminal_no_shells"),
             };
             ui.painter().text(
@@ -570,9 +623,13 @@ impl TerminalPanels {
             session.profile.kind,
             ShellKind::Wsl(_) | ShellKind::Ssh(_)
         );
-        if follows && session.exited.is_none() {
-            let is_wsl = matches!(session.profile.kind, ShellKind::Wsl(_));
-            let follow_dir = if is_wsl { start_dir.clone() } else { dir.to_path_buf() };
+        let is_wsl = matches!(session.profile.kind, ShellKind::Wsl(_));
+        // (A WSL shell follows once the folder has been checked.)
+        let follow_dir = if is_wsl { start_dir.clone() } else { Some(dir.to_path_buf()) };
+        if follows
+            && session.exited.is_none()
+            && let Some(follow_dir) = follow_dir
+        {
             let last = self.followed.insert(tab, follow_dir.clone());
             if layout.follow
                 && (!is_wsl || layout.wsl.is_some())
@@ -636,6 +693,9 @@ impl TerminalPanels {
                             );
                         }
                     } else {
+                        // (Enter pressed before the folder has been
+                        // checked restarts it in the home folder.)
+                        let start_dir = start_dir.clone().unwrap_or_else(home_dir);
                         match TerminalSession::start(&profile, &start_dir, cols, rows, cell, repaint)
                         {
                             Ok(new) => *session = new,
@@ -649,7 +709,10 @@ impl TerminalPanels {
             }
         }
         if go_to_folder && session.exited.is_none() {
-            session.write(session.profile.cd_command(&start_dir).into_bytes());
+            // Not checked yet: go where was asked, and let the shell say so
+            // if it can't.
+            let target = start_dir.as_deref().unwrap_or(dir);
+            session.write(session.profile.cd_command(target).into_bytes());
             ui.memory_mut(|m| m.request_focus(view_id));
         }
 
@@ -665,11 +728,11 @@ impl TerminalPanels {
 }
 
 fn usable_dir(dir: &Path) -> PathBuf {
-    if dir.is_dir() {
-        dir.to_path_buf()
-    } else {
-        dirs::home_dir().unwrap_or_else(|| PathBuf::from(r"C:\"))
-    }
+    if dir.is_dir() { dir.to_path_buf() } else { home_dir() }
+}
+
+fn home_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(r"C:\"))
 }
 
 fn term_background(dark: bool, palette: &ThemePalette) -> egui::Color32 {

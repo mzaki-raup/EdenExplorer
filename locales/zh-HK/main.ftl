@@ -161,6 +161,7 @@ non_nftsdrive_fulllabel = 這是一個非 NTFS 磁碟機。如果您想瀏覽它
 folder_is_empty = 此資料夾為空
 network_share_access_denied = 存取被拒 - 此電腦沒有權限列出該伺服器的共用資料夾
 network_share_enum_failed = 無法列出該伺服器的共用資料夾
+folder_cannot_open = 無法開啟此資料夾 - 它可能無法使用，或者您沒有權限
 unknown = 未知
 drag_items = 項目
 items_capital = 項目

@@ -69,6 +69,9 @@ pub fn unc_share_root_host(path: &Path) -> Option<String> {
 pub enum ShareEnumError {
     AccessDenied,
     Other,
+    /// Not a server's shares at all: an ordinary folder that could not be
+    /// opened (its server did not answer, its drive is gone, no permission).
+    FolderNotOpened,
 }
 
 /// Enumerate the file shares published by a server (e.g. the contents of `\\SERVER`).

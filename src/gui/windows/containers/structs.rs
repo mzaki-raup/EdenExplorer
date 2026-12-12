@@ -343,6 +343,9 @@ pub struct ColumnEntry {
     /// `itemviewer_columns::read_column`). `items` stays as it was until
     /// they land, so a refresh never blanks a column that is already shown.
     pub loading: Option<ColumnLoad>,
+    /// The last read could not open the folder, which is not the same as the
+    /// folder being empty.
+    pub unreadable: bool,
 }
 
 pub struct PathCheck {
@@ -352,10 +355,14 @@ pub struct PathCheck {
     /// after the user has gone somewhere else is no longer wanted.
     pub from: PathBuf,
     pub rx: crossbeam_channel::Receiver<bool>,
+    /// When it was submitted: the view says it is loading once the answer
+    /// has taken `LOADING_WORTH_SAYING`.
+    pub started: std::time::Instant,
 }
 
 pub struct ColumnLoad {
-    pub rx: crossbeam_channel::Receiver<Vec<ColumnItem>>,
+    /// `None` when the folder could not be opened.
+    pub rx: crossbeam_channel::Receiver<Option<Vec<ColumnItem>>>,
     pub started: std::time::Instant,
 }
 
