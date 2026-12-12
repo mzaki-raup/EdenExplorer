@@ -8,7 +8,8 @@ use crate::gui::theme::ThemePalette;
 use crate::gui::utils::truncate_item_text;
 use crate::gui::windows::containers::enums::ItemViewerAction;
 use crate::gui::windows::containers::itemviewer_helper::{
-    BLOCKING_MODAL_MEMORY_ID, handle_editing_file_name, handle_keyboard_navigation,
+    BLOCKING_MODAL_MEMORY_ID, draw_empty_folder_context_menu, handle_editing_file_name,
+    handle_keyboard_navigation,
 };
 use crate::gui::windows::containers::structs::{ExplorerState, FindInPreviewState, RenameState};
 use chrono::{DateTime, Local};
@@ -91,11 +92,12 @@ pub fn draw_preview_view(
     rename_state: &mut Option<RenameState>,
     is_loading: bool,
     network_share_error: Option<crate::core::network::ShareEnumError>,
-    // `settings.double_click_navigates_up`, passed in rather than read from a
-    // `SettingsWindow` - the one piece of state this view, alone among the
-    // four layouts, doesn't already take.
-    double_click_navigates_up: bool,
+    current_dir: &Path,
+    paste_enabled: bool,
+    settings_window: &crate::gui::windows::structs::SettingsWindow,
+    hwnd: Option<windows::Win32::Foundation::HWND>,
 ) -> Option<ItemViewerAction> {
+    let double_click_navigates_up = settings_window.current_settings.double_click_navigates_up;
     preview_service.pump(ui.ctx());
     sync_preview_selection(files, explorer_state, preview_selection, preview_service);
 
@@ -150,6 +152,22 @@ pub fn draw_preview_view(
                 if navigate_up_on_double_click && list_bg.double_clicked() {
                     action = Some(ItemViewerAction::NavigateUp);
                 }
+                // This layout had no background menu at all, so a folder with
+                // nothing in it offered no New Folder, New File or Paste by
+                // mouse - the empty folder is where those are wanted most.
+                if !modal_input_blocked {
+                    draw_empty_folder_context_menu(
+                        i18n,
+                        palette,
+                        &list_bg,
+                        current_dir,
+                        paste_enabled,
+                        settings_window,
+                        explorer_state,
+                        hwnd,
+                        &mut action,
+                    );
+                }
 
                 egui::ScrollArea::vertical()
                     .id_salt("preview_view_list")
@@ -190,7 +208,9 @@ pub fn draw_preview_view(
                                     }
 
                                     if pending_scroll_path.as_ref() == Some(&file.path) {
-                                        resp.scroll_to_me(Some(egui::Align::Center));
+                                        if !explorer_state.pending_selection_quiet {
+                                            resp.scroll_to_me(Some(egui::Align::Center));
+                                        }
                                         explorer_state.selected_paths.clear();
                                         explorer_state.selected_paths.insert(file.path.clone());
                                         explorer_state.selection_anchor = Some(idx);

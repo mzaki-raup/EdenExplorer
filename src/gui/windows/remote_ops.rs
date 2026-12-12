@@ -274,6 +274,7 @@ impl MainWindow {
                             new_name: name_of(&path),
                             should_focus: true,
                             validation_error_show: false,
+                            drawn_frame: None,
                         });
                         self.active_tab_mut()
                             .view_mut(side)

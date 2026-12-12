@@ -83,11 +83,10 @@ pub struct SqliteState {
     generation: u64,
     /// The last path `resolve` was asked about and what it decided.
     ///
-    /// `sqlite::split` has to call `is_file` to tell a database apart from
-    /// a folder that merely ends in `.db`, and the answer is needed by
-    /// drawing code that runs every frame - so without this the app would
-    /// stat the file sixty times a second for an answer that only changes
-    /// when the tab navigates.
+    /// Telling a database apart from a folder that merely ends in `.db`
+    /// means asking the disk, and the answer is needed by drawing code that
+    /// runs every frame - so it is asked for once per path, not sixty times
+    /// a second, for an answer that only changes when the tab navigates.
     resolved: Option<(PathBuf, Option<DatabaseAndObject>)>,
 }
 
@@ -199,7 +198,9 @@ pub fn resolve(state: &mut SqliteState, path: &Path) -> Option<DatabaseAndObject
     {
         return result.clone();
     }
-    let result = sqlite::split(path);
+    // Not known yet (it is being asked in the background): not a database
+    // for this frame, and nothing is remembered until the disk has said.
+    let result = sqlite::split_known(path)?;
     state.resolved = Some((path.to_path_buf(), result.clone()));
     result
 }

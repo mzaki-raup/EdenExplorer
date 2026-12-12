@@ -272,6 +272,12 @@ pub fn path_facts(path: &std::path::Path) -> Option<Option<PathFacts>> {
     })
 }
 
+/// Whether `path` is a file, for code on the UI thread - `None` until the
+/// disk has answered (see [`path_facts`]).
+pub fn is_file_known(path: &std::path::Path) -> Option<bool> {
+    path_facts(path).map(|facts| facts.is_some_and(|facts| !facts.is_dir))
+}
+
 /// Get drive space
 pub fn get_drive_space(path: &PathBuf) -> Option<(u64, u64)> {
     let wide = path_to_wide(path);

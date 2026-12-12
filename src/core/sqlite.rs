@@ -152,33 +152,53 @@ pub fn is_browsable_database(path: &Path) -> bool {
 /// ordinary path has no component named like a database, so nothing is asked
 /// of the file system at all. Anything deeper than one object below the
 /// database names no real place - tables don't nest.
+///
+/// This one waits for the disk. Every caller in the app is on the UI thread
+/// and uses [`split_known`]; the tests want the answer at once.
+#[cfg(test)]
 pub fn split(path: &Path) -> Option<(PathBuf, Option<String>)> {
+    split_with(path, |candidate| Some(candidate.is_file())).flatten()
+}
+
+/// The split described above, without waiting. The outer `None` means the
+/// disk has not said yet whether a component named like a database is a file
+/// or a folder - it is being asked in the background, and a repaint follows
+/// the answer.
+pub fn split_known(path: &Path) -> Option<Option<(PathBuf, Option<String>)>> {
+    split_with(path, crate::core::fs::is_file_known)
+}
+
+fn split_with(
+    path: &Path,
+    is_file: impl Fn(&Path) -> Option<bool>,
+) -> Option<Option<(PathBuf, Option<String>)>> {
     let names_database = path
         .components()
         .any(|c| c.as_os_str().to_str().is_some_and(has_database_extension));
     if !names_database {
-        return None;
+        return Some(None);
     }
     for ancestor in path.ancestors() {
         let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !has_database_extension(name) || !ancestor.is_file() {
+        if !has_database_extension(name) || !is_file(ancestor)? {
             continue;
         }
-        let inner: Vec<String> = path
-            .strip_prefix(ancestor)
-            .ok()?
+        let Ok(inner) = path.strip_prefix(ancestor) else {
+            return Some(None);
+        };
+        let inner: Vec<String> = inner
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
-        return match inner.len() {
+        return Some(match inner.len() {
             0 => Some((ancestor.to_path_buf(), None)),
             1 => Some((ancestor.to_path_buf(), Some(inner[0].clone()))),
             _ => None,
-        };
+        });
     }
-    None
+    Some(None)
 }
 
 /// Cheap check that a file is a SQLite database, by its own magic header

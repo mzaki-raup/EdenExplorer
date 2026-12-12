@@ -83,12 +83,13 @@ pub fn build_jobs(
 ) -> (Vec<RobocopyJobSpec>, u64) {
     let mut jobs = Vec::new();
     let mut total_bytes = 0u64;
-    let mut files_by_parent: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    let mut files_by_parent: HashMap<PathBuf, Vec<(String, u64)>> = HashMap::new();
 
     for path in paths {
         let rename_to = renames.get(path).cloned();
+        let metadata = std::fs::metadata(path).ok();
 
-        if path.is_dir() {
+        if metadata.as_ref().is_some_and(|m| m.is_dir()) {
             let name = rename_to.unwrap_or_else(|| {
                 path.file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -114,7 +115,7 @@ pub fn build_jobs(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let bytes = metadata.map(|m| m.len()).unwrap_or(0);
             total_bytes += bytes;
 
             if let Some(new_name) = rename_to {
@@ -147,28 +148,57 @@ pub fn build_jobs(
                     rename_to: Some(new_name),
                 });
             } else {
-                files_by_parent.entry(parent).or_default().push(name);
+                files_by_parent.entry(parent).or_default().push((name, bytes));
             }
         }
     }
 
-    for (parent, file_names) in files_by_parent {
-        let bytes = file_names
-            .iter()
-            .map(|n| std::fs::metadata(parent.join(n)).map(|m| m.len()).unwrap_or(0))
-            .sum();
-        jobs.push(RobocopyJobSpec {
-            source_dir: parent,
-            dest_dir: target_dir.to_path_buf(),
-            file_names,
-            is_folder_job: false,
-            is_move: is_cut,
-            bytes,
-            rename_to: None,
-        });
+    for (parent, files) in files_by_parent {
+        for chunk in chunk_file_names(files, FILE_LIST_BUDGET) {
+            jobs.push(RobocopyJobSpec {
+                source_dir: parent.clone(),
+                dest_dir: target_dir.to_path_buf(),
+                bytes: chunk.iter().map(|(_, bytes)| bytes).sum(),
+                file_names: chunk.into_iter().map(|(name, _)| name).collect(),
+                is_folder_job: false,
+                is_move: is_cut,
+                rename_to: None,
+            });
+        }
     }
 
     (jobs, total_bytes)
+}
+
+/// How much of one robocopy command line the file names may take, in UTF-16
+/// units. Windows refuses to start a process whose command line is longer
+/// than 32,767; the rest is left for robocopy's own path, the source and
+/// destination folders, and the switches.
+const FILE_LIST_BUDGET: usize = 24_000;
+
+/// Splits the files of one folder into as many lists as it takes for each to
+/// fit on a robocopy command line.
+///
+/// They used to go on a single one however many there were, so copying a
+/// couple of thousand files out of one folder asked Windows for a command
+/// line it will not create: the process never started and the whole copy was
+/// reported as failed, with nothing copied.
+fn chunk_file_names(files: Vec<(String, u64)>, budget: usize) -> Vec<Vec<(String, u64)>> {
+    let mut chunks: Vec<Vec<(String, u64)>> = Vec::new();
+    let mut used = 0;
+    for file in files {
+        // Its two quotes and the space before it.
+        let cost = file.0.encode_utf16().count() + 3;
+        if chunks.is_empty() || used + cost > budget {
+            chunks.push(Vec::new());
+            used = 0;
+        }
+        used += cost;
+        if let Some(chunk) = chunks.last_mut() {
+            chunk.push(file);
+        }
+    }
+    chunks
 }
 
 /// Finds the first `<stem>-NNN<ext>` (files) or `<name>-NNN` (folders) that
@@ -494,5 +524,67 @@ impl RobocopyHandle {
 
     pub fn request_cancel(&self) {
         self.signal.store(SIGNAL_CANCEL, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cost(chunk: &[(String, u64)]) -> usize {
+        chunk.iter().map(|(name, _)| name.encode_utf16().count() + 3).sum()
+    }
+
+    #[test]
+    fn a_long_list_of_files_is_split_to_fit_a_command_line() {
+        let files: Vec<(String, u64)> = (0..3000).map(|i| (format!("file{i:05}.bin"), 1)).collect();
+        let chunks = chunk_file_names(files.clone(), FILE_LIST_BUDGET);
+
+        assert!(chunks.len() > 1, "3000 names do not fit on one command line");
+        for chunk in &chunks {
+            assert!(!chunk.is_empty());
+            assert!(cost(chunk) <= FILE_LIST_BUDGET, "{}", cost(chunk));
+        }
+        // Nothing lost, nothing twice, order kept.
+        assert_eq!(chunks.concat(), files);
+    }
+
+    #[test]
+    fn a_short_list_stays_in_one_piece_and_no_files_means_no_list() {
+        let files = vec![("a.txt".to_string(), 1), ("b with spaces.txt".to_string(), 2)];
+        assert_eq!(chunk_file_names(files.clone(), FILE_LIST_BUDGET), vec![files]);
+        assert!(chunk_file_names(Vec::new(), FILE_LIST_BUDGET).is_empty());
+    }
+
+    #[test]
+    fn a_name_longer_than_the_budget_still_gets_a_list_of_its_own() {
+        let files = vec![("a".repeat(50), 1), ("b".to_string(), 1), ("c".repeat(50), 1)];
+        let chunks = chunk_file_names(files.clone(), 10);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks.concat(), files);
+    }
+
+    #[test]
+    fn many_files_from_one_folder_become_several_jobs_that_add_up() {
+        let dir = std::env::temp_dir().join(format!("eden_robocopy_jobs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder").join("inside.bin"), [0u8; 7]).unwrap();
+        let mut paths = vec![dir.join("folder")];
+        for i in 0..2500 {
+            let file = dir.join(format!("file{i:05}.bin"));
+            std::fs::write(&file, [0u8; 3]).unwrap();
+            paths.push(file);
+        }
+
+        let (jobs, total_bytes) = build_jobs(&paths, &dir.join("target"), false, &HashMap::new());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(total_bytes, 7 + 2500 * 3);
+        assert_eq!(jobs.iter().map(|job| job.bytes).sum::<u64>(), total_bytes);
+        let (folders, files): (Vec<_>, Vec<_>) = jobs.iter().partition(|job| job.is_folder_job);
+        assert_eq!(folders.len(), 1);
+        assert!(files.len() > 1, "2500 names do not fit on one command line");
+        assert_eq!(files.iter().map(|job| job.file_names.len()).sum::<usize>(), 2500);
     }
 }

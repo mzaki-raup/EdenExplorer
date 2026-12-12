@@ -580,7 +580,6 @@ const MAX_UNDO_STACK: usize = 50;
 /// operation reaches a terminal state.
 pub struct PendingPaste {
     target_dir: PathBuf,
-    before_entries: HashSet<PathBuf>,
     paths: Vec<PathBuf>,
     is_cut: bool,
     side: SplitSide,
@@ -707,7 +706,6 @@ fn replace_qualifies(action: PasteConflictAction, source: &Path, existing: &Path
 pub struct PasteConflictPrompt {
     pub paths: Vec<PathBuf>,
     pub target_dir: PathBuf,
-    pub before_entries: HashSet<PathBuf>,
     pub is_cut: bool,
     pub side: SplitSide,
     /// File/folder names that collided, for display in the modal - not
@@ -764,11 +762,49 @@ pub struct ResolvedConflictPaste {
     total_bytes: u64,
     paths: Vec<PathBuf>,
     target_dir: PathBuf,
-    before_entries: HashSet<PathBuf>,
     is_cut: bool,
     side: SplitSide,
     renames: HashMap<PathBuf, String>,
     replaced: HashMap<PathBuf, Vec<u8>>,
+}
+
+/// What a name already taken in the destination means for a paste.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasteKind {
+    /// Ctrl+V, a drop onto a folder: ask (the conflict dialog).
+    Ask,
+    /// One destination of a Send To batch: ask, or apply the answer the
+    /// batch was given "for all" - and then move on to its next destination.
+    SendTo,
+    /// Undo and redo, which have already made sure the names are free.
+    Unchecked,
+}
+
+/// A paste waiting for what it asked the disk on another thread (see
+/// `MainWindow::begin_paste`). Kept in the order they were asked for, in
+/// `MainWindow::pending_paste_preps`.
+pub struct PastePrep {
+    rx: crossbeam_channel::Receiver<PastePrepAnswer>,
+    answer: Option<PastePrepAnswer>,
+    started: std::time::Instant,
+    /// Shown once the wait has been long enough to be worth saying.
+    notification_id: Option<u64>,
+    kind: PasteKind,
+    paths: Vec<PathBuf>,
+    target_dir: PathBuf,
+    is_cut: bool,
+    side: SplitSide,
+    renames: HashMap<PathBuf, String>,
+    replaced: HashMap<PathBuf, Vec<u8>>,
+    origin: PasteOrigin,
+}
+
+struct PastePrepAnswer {
+    /// Names already taken in the destination. When there are any the jobs
+    /// are not built: the conflict dialog's answer decides what is copied.
+    conflicting_names: Vec<String>,
+    jobs: Vec<crate::core::robocopy::RobocopyJobSpec>,
+    total_bytes: u64,
 }
 
 /// Free-function core of `MainWindow::delete_paths_native` - pulled out so
@@ -1442,6 +1478,20 @@ impl MainWindow {
         }
     }
 
+    /// Re-lists the active tab's panes for a change that may have been made
+    /// outside the app. What was selected stays selected and the lists stay
+    /// where they were scrolled: this runs every time the window comes back
+    /// to the front, which a rename's own native dialog makes it do - so the
+    /// item just renamed lost its selection a moment later, and the next
+    /// click on it only selected it again.
+    pub(crate) fn refresh_active_tab_in_place(&mut self) {
+        for side in TabState::SIDES.into_iter().take(self.active_tab().pane_count()) {
+            self.refresh_view(side);
+            let state = &mut self.active_tab_mut().view_mut(side).explorer_state;
+            state.pending_selection_quiet = state.pending_selection_paths.is_some();
+        }
+    }
+
     /// Refreshes the focused pane (F5, Ctrl+R, the toolbar button).
     pub(crate) fn refresh_path(&mut self) {
         self.refresh_view(self.focused_split);
@@ -1468,11 +1518,13 @@ impl MainWindow {
             view.size_scan_started_at = None;
             view.size_scan_folders = 0;
             view.is_loading = false;
+            view.awaiting_path_kind = None;
             view.network_share_error = Arc::new(Mutex::new(None));
             view.scan_token = Arc::new(());
             view.explorer_state.selected_paths.clear();
             view.explorer_state.selection_anchor = None;
             view.explorer_state.selection_focus = None;
+            view.explorer_state.pending_selection_quiet = false;
             // Don't keep previewing a file from the folder just left.
             if view
                 .preview_selection
@@ -1611,16 +1663,33 @@ impl MainWindow {
             return;
         }
 
+        // Whether a name in the path such as `app.db` or `backup.zip` is a
+        // file to look inside or just a folder is a question for the disk,
+        // and on a share that has stopped answering it takes as long as
+        // Windows takes to give up. It is asked in the background, and
+        // `resume_loads_awaiting_path_kind` starts this load again once the
+        // answer is in. An ordinary path has no such name and never waits.
+        let (Some(database), Some(archive)) = (
+            crate::core::sqlite::split_known(&current_path),
+            crate::core::archive_view::split_known(&current_path),
+        ) else {
+            let view = self.active_tab_mut().view_mut(side);
+            view.awaiting_path_kind = Some(fallback);
+            view.is_loading = true;
+            view.load_started_at = Some(std::time::Instant::now());
+            return;
+        };
+
         // A database, or one object inside it: it has no file listing at
         // all - `sqlite_ui` draws its tables (or a table's rows) straight
         // from the file, the way the Settings tab draws itself.
-        if crate::core::sqlite::split(&current_path).is_some() {
+        if database.is_some() {
             return;
         }
 
         // A folder inside an archive (see `core::archive_view`): listed from
         // the archive, read once and kept.
-        if crate::core::archive_view::split(&current_path).is_some() {
+        if archive.is_some() {
             let (tx, rx) = unbounded();
             let settings = &self.settings_window.current_settings;
             crate::core::archive_view::list_folder_async(
@@ -1793,6 +1862,16 @@ impl MainWindow {
         view.load_started_at = Some(std::time::Instant::now());
     }
 
+    /// A filter left on would hide the item that was just made, and with it
+    /// the box its name is typed into.
+    fn clear_filter_for_new_item(&mut self) {
+        let side = self.focused_split;
+        let filter = &mut self.active_tab_mut().view_mut(side).item_viewer_filter_state;
+        if filter.active {
+            *filter = FilterState::default();
+        }
+    }
+
     pub fn create_new_folder(&mut self) {
         // On a server: created there (then renamed in place, as here).
         if crate::core::remote::is_remote(&self.current_nav().current) {
@@ -1823,12 +1902,14 @@ impl MainWindow {
             if std::fs::create_dir(&path).is_ok() {
                 let path_for_selection = path.clone();
                 self.load_path();
+                self.clear_filter_for_new_item();
                 // Immediately start renaming the new folder
                 self.rename_state = Some(RenameState {
                     path: path.clone(),
                     new_name: name,
                     should_focus: true,
                     validation_error_show: false,
+                    drawn_frame: None,
                 });
                 let side = self.focused_split;
                 self.active_tab_mut()
@@ -1843,6 +1924,7 @@ impl MainWindow {
                 new_name: name,
                 should_focus: true,
                 validation_error_show: true, // Show error immediately
+                drawn_frame: None,
             });
         }
     }
@@ -1867,11 +1949,13 @@ impl MainWindow {
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
                 self.load_path();
+                self.clear_filter_for_new_item();
                 self.rename_state = Some(RenameState {
                     path: path.clone(),
                     new_name: name,
                     should_focus: true,
                     validation_error_show: false,
+                    drawn_frame: None,
                 });
                 let side = self.focused_split;
                 self.active_tab_mut()
@@ -1930,12 +2014,14 @@ impl MainWindow {
             if std::fs::write(&path, "").is_ok() {
                 let path_for_selection = path.clone();
                 self.load_path();
+                self.clear_filter_for_new_item();
                 // Immediately start renaming the new file
                 self.rename_state = Some(RenameState {
                     path: path.clone(),
                     new_name: name,
                     should_focus: true,
                     validation_error_show: false,
+                    drawn_frame: None,
                 });
                 let side = self.focused_split;
                 self.active_tab_mut()
@@ -1950,6 +2036,7 @@ impl MainWindow {
                 new_name: name,
                 should_focus: true,
                 validation_error_show: true, // Show error immediately
+                drawn_frame: None,
             });
         }
     }
@@ -2181,11 +2268,17 @@ impl MainWindow {
                     return;
                 }
 
+                // Closing the box on an unchanged name changes nothing on
+                // disk, so the folder is not listed again for it: that threw
+                // the selection away, and the next click on the item - meant
+                // as the second click of a rename - only selected it again.
+                let mut attempted = false;
                 if let Some(parent) = path.parent() {
                     let target = parent.join(trimmed);
 
                     // Avoid no-op rename
                     if path != target {
+                        attempted = true;
                         let renamed_ok = match Self::rename_one_native(&path, trimmed) {
                             Ok(()) => true,
                             Err(e) => {
@@ -2229,7 +2322,9 @@ impl MainWindow {
                 }
 
                 self.rename_state = None;
-                self.load_path();
+                if attempted {
+                    self.load_path();
+                }
             }
 
             ItemViewerContextAction::RenameCancel => {
@@ -2396,78 +2491,52 @@ impl MainWindow {
     /// Pops the next destination off a pending Send To batch and either
     /// starts it immediately (no name collision) or holds it for the user
     /// via `pending_paste_conflict`, same as a single-destination paste.
-    /// Keeps popping and starting destinations with no conflict in one go;
-    /// stops at the first one that needs the modal, resuming from
-    /// `poll_pending_conflict_resolution` (a clean resolution) or the
-    /// paste-conflict modal's own Cancel handler (skips that destination)
-    /// once the user has dealt with it. A no-op when no batch is pending -
-    /// safe to call after every ordinary paste-conflict resolution too.
+    /// A destination with no conflict leads straight on to the next one
+    /// (`poll_paste_preps` calls back here); one that needs the modal is
+    /// resumed from `poll_pending_conflict_resolution` (a clean resolution)
+    /// or the paste-conflict modal's own Cancel handler (skips that
+    /// destination) once the user has dealt with it. A no-op when no batch
+    /// is pending - safe to call after every ordinary paste-conflict
+    /// resolution too.
     ///
     /// If `pending.sticky_action` is set (the user picked "Replace All"/
     /// "Skip All"/"Rename All" on an earlier conflict in this same batch,
     /// rather than a plain one-destination Replace/Skip/Rename), a
     /// conflicting destination is resolved automatically instead of
-    /// stopping for the modal: this reuses the *exact* same
+    /// stopping for the modal: `poll_paste_preps` reuses the *exact* same
     /// `pending_paste_conflict` + `handle_paste_conflict_resolution` path a
     /// manual click would (so the same safety logic - recycle-before-
     /// replace, safe rename staging - applies identically), just calling
     /// `handle_paste_conflict_resolution` immediately instead of waiting for
-    /// a button click. That call is itself async (spawns a background
-    /// thread and only sets `pending_conflict_resolution`), so this
-    /// function returns right after starting it rather than looping again -
-    /// `poll_pending_conflict_resolution` already calls this function once
-    /// that resolution lands, continuing the batch (and applying the same
-    /// sticky action again if the *next* destination also collides).
+    /// a button click. `poll_pending_conflict_resolution` calls this
+    /// function once that resolution lands, continuing the batch (and
+    /// applying the same sticky action again if the *next* destination also
+    /// collides).
+    ///
+    /// The destination's names are checked on another thread (see
+    /// `begin_paste`), so this starts one destination and returns;
+    /// `poll_paste_preps` comes back here once that one is under way.
     fn advance_send_to_queue(&mut self) {
-        loop {
-            let Some(pending) = &mut self.pending_send_to else {
-                return;
-            };
-            let Some(target_dir) = pending.remaining.pop_front() else {
-                self.pending_send_to = None;
-                return;
-            };
-            let paths = pending.paths.clone();
-            let is_cut = pending.is_cut;
-            let sticky_action = pending.sticky_action;
-
-            let before_entries = Self::directory_child_paths(&target_dir);
-            let side = self.focused_split;
-
-            let conflicting_names: Vec<String> = paths
-                .iter()
-                .filter_map(|p| {
-                    let name = p.file_name()?.to_string_lossy().to_string();
-                    target_dir.join(&name).exists().then_some(name)
-                })
-                .collect();
-
-            if !conflicting_names.is_empty() {
-                self.pending_paste_conflict = Some(PasteConflictPrompt {
-                    paths,
-                    target_dir,
-                    before_entries,
-                    is_cut,
-                    side,
-                    conflicting_names,
-                });
-                if let Some(action) = sticky_action {
-                    self.handle_paste_conflict_resolution(action);
-                }
-                return;
-            }
-
-            self.start_robocopy_paste(
-                paths,
-                target_dir,
-                before_entries,
-                is_cut,
-                side,
-                HashMap::new(),
-                HashMap::new(),
-                PasteOrigin::UserAction,
-            );
-        }
+        let Some(pending) = &mut self.pending_send_to else {
+            return;
+        };
+        let Some(target_dir) = pending.remaining.pop_front() else {
+            self.pending_send_to = None;
+            return;
+        };
+        let paths = pending.paths.clone();
+        let is_cut = pending.is_cut;
+        let side = self.focused_split;
+        self.begin_paste(
+            paths,
+            target_dir,
+            is_cut,
+            side,
+            HashMap::new(),
+            HashMap::new(),
+            PasteOrigin::UserAction,
+            PasteKind::SendTo,
+        );
     }
 
     /// Drains the checksum background job's result once it's ready - called
@@ -2510,120 +2579,282 @@ impl MainWindow {
 
         let is_cut = is_clipboard_cut();
         let target_dir = self.current_nav().current.clone();
-        let before_entries = Self::directory_child_paths(&target_dir);
         let side = self.focused_split;
-
-        let conflicting_names: Vec<String> = paths
-            .iter()
-            .filter_map(|p| {
-                let name = p.file_name()?.to_string_lossy().to_string();
-                target_dir.join(&name).exists().then_some(name)
-            })
-            .collect();
-
-        if !conflicting_names.is_empty() {
-            self.pending_paste_conflict = Some(PasteConflictPrompt {
-                paths,
-                target_dir,
-                before_entries,
-                is_cut,
-                side,
-                conflicting_names,
-            });
-            return;
-        }
-
-        self.start_robocopy_paste(
+        self.begin_paste(
             paths,
             target_dir,
-            before_entries,
             is_cut,
             side,
             HashMap::new(),
             HashMap::new(),
             PasteOrigin::UserAction,
+            PasteKind::Ask,
         );
     }
 
-    /// Actually kicks off the background robocopy job and its notification/
-    /// bookkeeping entries - shared by the no-conflict fast path in
-    /// `paste_clipboard_native` and by the Replace/Skip/Rename resolution of
-    /// a `PasteConflictPrompt` (see `handle_paste_conflict_resolution`).
+    /// Ends a rename whose edit box is no longer being drawn: its row was
+    /// scrolled out of view, or the folder, tab or layout it was in is not
+    /// the one on screen any more. Called once a frame, after the views.
+    ///
+    /// The box is where a rename ends - Enter, Escape, or losing focus - so
+    /// one that had stopped being drawn could never end. `rename_state` is
+    /// one field for the whole window, and while it is set the file list
+    /// ignores its keyboard shortcuts, holds back refreshes and starts no
+    /// other rename: clicking a selected item a second time did nothing, for
+    /// every item in every folder, until the app was restarted.
+    ///
+    /// What was typed is kept when the folder is still on screen, the same
+    /// as clicking away from the box.
+    pub fn end_rename_that_left_the_screen(&mut self, ctx: &egui::Context) {
+        let frame = ctx.cumulative_frame_nr();
+        let listing = self.active_tab().views().any(|view| view.is_loading);
+        let Some(state) = &mut self.rename_state else {
+            return;
+        };
+        let Some(drawn) = state.drawn_frame else {
+            // Not drawn yet: a new folder's row arrives with the next
+            // listing. Once that is in, this frame stands for the box's
+            // first, so an item no view shows (a filter can hide it) ends
+            // its rename on the next one instead of holding it for ever.
+            if !listing {
+                state.drawn_frame = Some(frame);
+            }
+            return;
+        };
+        if drawn == frame {
+            return;
+        }
+        let Some(state) = self.rename_state.take() else {
+            return;
+        };
+
+        let new_name = state.new_name.trim().to_string();
+        let changed = state
+            .path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy() != new_name.as_str());
+        let shown_in = TabState::SIDES
+            .into_iter()
+            .take(self.active_tab().pane_count())
+            .find(|side| Some(self.active_tab().view(*side).nav.current.as_path()) == state.path.parent());
+        if let Some(side) = shown_in
+            && changed
+            && Self::is_submitted_filename_valid(&new_name)
+        {
+            let restore_focus = self.focused_split;
+            self.focused_split = side;
+            handle_pending_actions(
+                Some(ItemViewerAction::Context(ItemViewerContextAction::RenameRequest(
+                    state.path, new_name,
+                ))),
+                self,
+            );
+            self.focused_split = restore_focus;
+            self.rename_state = None;
+        }
+    }
+
+    /// Starts a paste, a move, or one job of an undo/redo. Everything it has
+    /// to ask the disk first - which names are already taken in the
+    /// destination, how much there is to copy - is asked on another thread,
+    /// and `poll_paste_preps` carries on from the answer.
+    ///
+    /// All of that used to run right here on the UI thread: one `exists`
+    /// per item, a size for every file, a walk of every folder being copied,
+    /// and a listing of the destination. Unnoticeable for a few files on a
+    /// local disk; with thousands of files, a large folder, or a share at
+    /// either end, the window stopped answering until it was done.
+    ///
     /// `renames` maps a source path to the name it should be given in
     /// `target_dir` instead of its own name - see `core::robocopy::build_jobs`.
     /// `replaced` is `PendingPaste::replaced`'s doc comment - pass
-    /// `HashMap::new()` unless this call is resolving a paste conflict via
-    /// Replace.
-    fn start_robocopy_paste(
+    /// `HashMap::new()` unless redoing a paste that replaced something.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_paste(
         &mut self,
         paths: Vec<PathBuf>,
         target_dir: PathBuf,
-        before_entries: HashSet<PathBuf>,
         is_cut: bool,
         side: SplitSide,
         renames: HashMap<PathBuf, String>,
         replaced: HashMap<PathBuf, Vec<u8>>,
         origin: PasteOrigin,
+        kind: PasteKind,
     ) {
         if paths.is_empty() {
             return;
         }
 
-        let (jobs, total_bytes) =
-            crate::core::robocopy::build_jobs(&paths, &target_dir, is_cut, &renames);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (asked_paths, asked_target, asked_renames) =
+            (paths.clone(), target_dir.clone(), renames.clone());
+        std::thread::spawn(move || {
+            let conflicting_names: Vec<String> = if kind == PasteKind::Unchecked {
+                Vec::new()
+            } else {
+                asked_paths
+                    .iter()
+                    .filter_map(|p| {
+                        let name = p.file_name()?.to_string_lossy().to_string();
+                        asked_target.join(&name).exists().then_some(name)
+                    })
+                    .collect()
+            };
+            let (jobs, total_bytes) = if conflicting_names.is_empty() {
+                crate::core::robocopy::build_jobs(&asked_paths, &asked_target, is_cut, &asked_renames)
+            } else {
+                (Vec::new(), 0)
+            };
+            let _ = tx.send(PastePrepAnswer {
+                conflicting_names,
+                jobs,
+                total_bytes,
+            });
+            crate::gui::windows::windowsoverrides::request_repaint();
+        });
 
-        self.finish_robocopy_paste(
-            jobs,
-            total_bytes,
+        self.pending_paste_preps.push_back(PastePrep {
+            rx,
+            answer: None,
+            started: std::time::Instant::now(),
+            notification_id: None,
+            kind,
             paths,
             target_dir,
-            before_entries,
             is_cut,
             side,
             renames,
             replaced,
             origin,
-        );
+        });
     }
 
-    /// The lightweight back half of `start_robocopy_paste` - actually kicks
-    /// off the background robocopy job and its notification/bookkeeping
-    /// entries, once `jobs`/`total_bytes` already exist. Split out so
-    /// `poll_pending_conflict_resolution` can call it directly with jobs a
-    /// background thread already built, without redoing (or blocking the
-    /// UI thread on) `core::robocopy::build_jobs`'s own work.
-    #[allow(clippy::too_many_arguments)]
-    fn finish_robocopy_paste(
-        &mut self,
-        jobs: Vec<crate::core::robocopy::RobocopyJobSpec>,
-        total_bytes: u64,
-        paths: Vec<PathBuf>,
-        target_dir: PathBuf,
-        before_entries: HashSet<PathBuf>,
-        is_cut: bool,
-        side: SplitSide,
-        renames: HashMap<PathBuf, String>,
-        replaced: HashMap<PathBuf, Vec<u8>>,
-        origin: PasteOrigin,
-    ) {
-        if jobs.is_empty() {
-            return;
+    /// Carries on each paste whose questions for the disk have been answered
+    /// (see `begin_paste`), in the order they were asked for - called once a
+    /// frame. One that turns out to collide with existing names waits while
+    /// the conflict dialog, which has a single slot, is busy with another.
+    pub fn poll_paste_preps(&mut self, ctx: &egui::Context) {
+        use crate::gui::windows::containers::structs::LOADING_WORTH_SAYING;
+
+        loop {
+            let Some(front) = self.pending_paste_preps.front_mut() else {
+                return;
+            };
+            if front.answer.is_none() {
+                match front.rx.try_recv() {
+                    Ok(answer) => front.answer = Some(answer),
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        if let Some(prep) = self.pending_paste_preps.pop_front()
+                            && let Some(id) = prep.notification_id
+                        {
+                            self.notifications_state.discard_operation(id);
+                        }
+                        continue;
+                    }
+                }
+            }
+            let collides = front
+                .answer
+                .as_ref()
+                .is_some_and(|answer| !answer.conflicting_names.is_empty());
+            if collides
+                && (self.pending_paste_conflict.is_some() || self.pending_conflict_resolution.is_some())
+            {
+                return;
+            }
+            let Some(prep) = self.pending_paste_preps.pop_front() else {
+                return;
+            };
+            let Some(answer) = prep.answer else {
+                return;
+            };
+
+            if collides {
+                // The dialog's answer starts its own entry.
+                if let Some(id) = prep.notification_id {
+                    self.notifications_state.discard_operation(id);
+                }
+                self.pending_paste_conflict = Some(PasteConflictPrompt {
+                    paths: prep.paths,
+                    target_dir: prep.target_dir,
+                    is_cut: prep.is_cut,
+                    side: prep.side,
+                    conflicting_names: answer.conflicting_names,
+                });
+                if prep.kind == PasteKind::SendTo
+                    && let Some(action) = self.pending_send_to.as_ref().and_then(|p| p.sticky_action)
+                {
+                    self.handle_paste_conflict_resolution(action);
+                }
+                continue;
+            }
+
+            self.finish_robocopy_paste(
+                prep.notification_id,
+                answer.jobs,
+                answer.total_bytes,
+                prep.paths,
+                prep.target_dir,
+                prep.is_cut,
+                prep.side,
+                prep.renames,
+                prep.replaced,
+                prep.origin,
+            );
+            if prep.kind == PasteKind::SendTo {
+                self.advance_send_to_queue();
+            }
         }
 
+        // Still waiting on the disk. Once that has gone on long enough to be
+        // worth saying, the operation appears in the notifications as it
+        // would have when it started, so the paste does not look ignored.
+        let Some(front) = self.pending_paste_preps.front() else {
+            return;
+        };
+        if front.notification_id.is_some() {
+            return;
+        }
+        let waited = front.started.elapsed();
+        if waited < LOADING_WORTH_SAYING {
+            ctx.request_repaint_after(LOADING_WORTH_SAYING - waited);
+            return;
+        }
+        if let Some(mut front) = self.pending_paste_preps.pop_front() {
+            front.notification_id = Some(self.start_paste_notification(
+                front.is_cut,
+                front.paths.len(),
+                &front.target_dir,
+                &front.origin,
+            ));
+            self.pending_paste_preps.push_front(front);
+        }
+    }
+
+    /// The notifications entry for a copy or a move ("Copying 3 Items to
+    /// Documents"), marked as an undo or redo when it is one.
+    fn start_paste_notification(
+        &mut self,
+        is_cut: bool,
+        item_count: usize,
+        target_dir: &Path,
+        origin: &PasteOrigin,
+    ) -> u64 {
         let notification_id = self.notifications_state.start_operation(
             if is_cut {
                 crate::gui::windows::containers::notifications::FileOpKind::Move
             } else {
                 crate::gui::windows::containers::notifications::FileOpKind::Copy
             },
-            paths.len(),
-            path_display_label(&target_dir),
+            item_count,
+            path_display_label(target_dir),
             self.settings_window
                 .current_settings
                 .auto_open_notification_panel,
         );
 
-        match &origin {
+        match origin {
             PasteOrigin::UndoOf(..) => self.notifications_state.mark_history(
                 notification_id,
                 HistoryAction::Undo,
@@ -2634,6 +2865,38 @@ impl MainWindow {
             ),
             _ => {}
         }
+        notification_id
+    }
+
+    /// Hands a paste's robocopy jobs to the transfer queue and records what
+    /// `poll_pending_paste` needs once they finish. `jobs`/`total_bytes`
+    /// come from `core::robocopy::build_jobs`, already run off the UI thread
+    /// by `begin_paste` or by a conflict resolution. `notification_id` is
+    /// the entry already on screen for it, if there is one.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_robocopy_paste(
+        &mut self,
+        notification_id: Option<u64>,
+        jobs: Vec<crate::core::robocopy::RobocopyJobSpec>,
+        total_bytes: u64,
+        paths: Vec<PathBuf>,
+        target_dir: PathBuf,
+        is_cut: bool,
+        side: SplitSide,
+        renames: HashMap<PathBuf, String>,
+        replaced: HashMap<PathBuf, Vec<u8>>,
+        origin: PasteOrigin,
+    ) {
+        if jobs.is_empty() {
+            if let Some(id) = notification_id {
+                self.notifications_state.discard_operation(id);
+            }
+            return;
+        }
+
+        let notification_id = notification_id.unwrap_or_else(|| {
+            self.start_paste_notification(is_cut, paths.len(), &target_dir, &origin)
+        });
         // Runs now, or waits its turn behind another transfer on the same
         // disk (Settings > Behavior > Queue Transfers On The Same Disk).
         let handle = crate::core::robocopy::RobocopyHandle::idle(jobs, total_bytes);
@@ -2646,7 +2909,6 @@ impl MainWindow {
             notification_id,
             PendingPaste {
                 target_dir,
-                before_entries,
                 paths,
                 is_cut,
                 side,
@@ -2784,7 +3046,6 @@ impl MainWindow {
                 total_bytes,
                 paths,
                 target_dir: prompt.target_dir,
-                before_entries: prompt.before_entries,
                 is_cut: prompt.is_cut,
                 side: prompt.side,
                 renames,
@@ -2812,11 +3073,11 @@ impl MainWindow {
 
         self.pending_conflict_resolution = None;
         self.finish_robocopy_paste(
+            None,
             resolved.jobs,
             resolved.total_bytes,
             resolved.paths,
             resolved.target_dir,
-            resolved.before_entries,
             resolved.is_cut,
             resolved.side,
             resolved.renames,
@@ -3544,16 +3805,20 @@ impl MainWindow {
             };
 
             if !succeeded {
-                // The per-job notification (created in `start_robocopy_paste`)
-                // already surfaced as Failed via `poll_robocopy_jobs` above,
-                // for undo/redo jobs same as any other paste - nothing extra
-                // to show here. Just keep the group's completion count
-                // accurate so a partial failure doesn't leave `remaining`
-                // stuck above zero forever.
+                // The per-job notification already surfaced as Failed via
+                // `poll_robocopy_jobs` above, for undo/redo jobs same as any
+                // other paste - nothing extra to show here. Just keep the
+                // group's completion count accurate so a partial failure
+                // doesn't leave `remaining` stuck above zero forever.
                 if let PasteOrigin::UndoOf(_, group) | PasteOrigin::RedoOf(_, group) =
                     &pending.origin
                 {
                     group.record_completion(false);
+                }
+                // A transfer that failed or was cancelled part way has
+                // usually put something in the folder already.
+                if self.active_tab().view(pending.side).nav.current == pending.target_dir {
+                    self.refresh_view(pending.side);
                 }
                 continue;
             }
@@ -3572,18 +3837,6 @@ impl MainWindow {
                 self.start_verify(id, &pending.paths, &pending.target_dir, &pending.renames);
             }
 
-            let pasted_paths = Self::selection_paths_after_paste(
-                &pending.target_dir,
-                &pending.before_entries,
-                &pending.paths,
-            );
-            if !pasted_paths.is_empty() {
-                self.active_tab_mut()
-                    .view_mut(pending.side)
-                    .explorer_state
-                    .pending_selection_paths = Some(pasted_paths);
-            }
-
             let final_pairs: Vec<(PathBuf, PathBuf)> = pending
                 .paths
                 .iter()
@@ -3595,6 +3848,17 @@ impl MainWindow {
                     Some((source.clone(), final_path))
                 })
                 .collect();
+
+            // What was pasted is selected once the folder has been listed
+            // again. Where each item ended up is already known, so the
+            // destination is not listed here to find out.
+            if !final_pairs.is_empty() {
+                self.active_tab_mut()
+                    .view_mut(pending.side)
+                    .explorer_state
+                    .pending_selection_paths =
+                    Some(final_pairs.iter().map(|(_, pasted)| pasted.clone()).collect());
+            }
 
             match &pending.origin {
                 PasteOrigin::UserAction => {
@@ -3679,40 +3943,6 @@ impl MainWindow {
             self.notifications_state.finish_operation(id, status);
             self.load_path();
         }
-    }
-
-    fn directory_child_paths(dir: &Path) -> HashSet<PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn selection_paths_after_paste(
-        target_dir: &Path,
-        before_entries: &HashSet<PathBuf>,
-        sources: &[PathBuf],
-    ) -> Vec<PathBuf> {
-        let mut pasted_paths: Vec<PathBuf> = Self::directory_child_paths(target_dir)
-            .difference(before_entries)
-            .cloned()
-            .collect();
-
-        if pasted_paths.is_empty() {
-            for source in sources {
-                if let Some(name) = source.file_name() {
-                    let candidate = target_dir.join(name);
-                    if candidate.exists() {
-                        pasted_paths.push(candidate);
-                    }
-                }
-            }
-        }
-
-        pasted_paths
     }
 
     /// Fallback delete used only when the native `IFileOperation` delete
@@ -3939,7 +4169,6 @@ impl MainWindow {
                 for (orig_parent, group_pairs) in groups {
                     let sources: Vec<PathBuf> =
                         group_pairs.iter().map(|(_, cur)| cur.clone()).collect();
-                    let before_entries = Self::directory_child_paths(&orig_parent);
                     let mut renames = HashMap::new();
                     for (orig, cur) in &group_pairs {
                         if let (Some(orig_name), Some(cur_name)) =
@@ -3949,15 +4178,15 @@ impl MainWindow {
                             renames.insert(cur.clone(), orig_name.to_string_lossy().to_string());
                         }
                     }
-                    self.start_robocopy_paste(
+                    self.begin_paste(
                         sources,
                         orig_parent,
-                        before_entries,
                         true,
                         *side,
                         renames,
                         HashMap::new(),
                         PasteOrigin::UndoOf(op.clone(), group.clone()),
+                        PasteKind::Unchecked,
                     );
                 }
             }
@@ -4062,7 +4291,6 @@ impl MainWindow {
                 }
 
                 let sources: Vec<PathBuf> = pairs.iter().map(|(orig, _)| orig.clone()).collect();
-                let before_entries = Self::directory_child_paths(&target_dir);
                 let mut renames = HashMap::new();
                 for (orig, cur) in pairs {
                     if let (Some(orig_name), Some(cur_name)) = (orig.file_name(), cur.file_name())
@@ -4078,15 +4306,15 @@ impl MainWindow {
                     replaced: updated_replaced,
                 };
                 let group = std::rc::Rc::new(UndoRedoGroup::new(1));
-                self.start_robocopy_paste(
+                self.begin_paste(
                     sources,
                     target_dir,
-                    before_entries,
                     true,
                     *side,
                     renames,
                     HashMap::new(),
                     PasteOrigin::RedoOf(new_op, group),
+                    PasteKind::Unchecked,
                 );
             }
             UndoableOperation::Copy { pairs, side, replaced } => {
@@ -4114,7 +4342,6 @@ impl MainWindow {
                 }
 
                 let sources: Vec<PathBuf> = pairs.iter().map(|(source, _)| source.clone()).collect();
-                let before_entries = Self::directory_child_paths(&target_dir);
                 let mut renames = HashMap::new();
                 for (source, created) in pairs {
                     if let (Some(source_name), Some(created_name)) =
@@ -4131,15 +4358,15 @@ impl MainWindow {
                     replaced: updated_replaced,
                 };
                 let group = std::rc::Rc::new(UndoRedoGroup::new(1));
-                self.start_robocopy_paste(
+                self.begin_paste(
                     sources,
                     target_dir,
-                    before_entries,
                     false,
                     *side,
                     renames,
                     HashMap::new(),
                     PasteOrigin::RedoOf(new_op, group),
+                    PasteKind::Unchecked,
                 );
             }
         }
@@ -5754,7 +5981,7 @@ impl MainWindow {
             && !view.nav.is_settings()
             && !view.nav.is_tag_view()
             && !view.nav.is_search_view()
-            && crate::core::archive_view::split(&current).is_none()
+            && crate::core::archive_view::split_known(&current).flatten().is_none()
             && !crate::core::remote::is_remote(&current);
         if !real_folder && !view.is_flat() {
             return;
@@ -6319,7 +6546,25 @@ impl MainWindow {
         updated
     }
 
+    /// Starts again each load that stopped to ask whether a name in its path
+    /// is a file or a folder (see `load_view_with_fallback`), once the
+    /// answer is in. The lookup repaints when it lands, so this is reached.
+    fn resume_loads_awaiting_path_kind(&mut self) {
+        for side in TabState::SIDES.into_iter().take(self.active_tab().pane_count()) {
+            let view = self.active_tab().view(side);
+            let Some(fallback) = view.awaiting_path_kind else {
+                continue;
+            };
+            if crate::core::sqlite::split_known(&view.nav.current).is_some()
+                && crate::core::archive_view::split_known(&view.nav.current).is_some()
+            {
+                self.load_view_with_fallback(side, fallback);
+            }
+        }
+    }
+
     pub fn handle_directory_batch_recieve(&mut self, ctx: &egui::Context) {
+        self.resume_loads_awaiting_path_kind();
         let mut any_updated = false;
         for side in TabState::SIDES.into_iter().take(self.active_tab().pane_count()) {
             any_updated |= self.handle_directory_batch_recieve_for(side);
@@ -6367,7 +6612,9 @@ impl MainWindow {
                 .folder_scanning_enabled;
             let use_size_cache = self.settings_window.current_settings.ui_prefs.persist_folder_sizes;
             // Inside an archive the listing already has each folder's total.
-            let in_archive = crate::core::archive_view::split(&self.active_tab().view(side).nav.current).is_some();
+            let in_archive = crate::core::archive_view::split_known(&self.active_tab().view(side).nav.current)
+                .flatten()
+                .is_some();
             // Folder sizes on a server would mean listing every subfolder.
             let in_remote = crate::core::remote::is_remote(&self.active_tab().view(side).nav.current);
             // Nor is anything in the Recycle Bin sized (it never was).
@@ -6613,6 +6860,8 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                 | ItemViewerAction::Context(ItemViewerContextAction::AddFavorite(_))
                 | ItemViewerAction::Context(ItemViewerContextAction::RenameRequest(_, _))
                 | ItemViewerAction::Context(ItemViewerContextAction::RenameCancel) => {
+                    // Refusing to end a rename must not leave one open.
+                    explorer.rename_state = None;
                     return;
                 }
                 _ => {}
@@ -6621,7 +6870,7 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
 
         // Browsing inside an archive is read-only: nothing is created,
         // renamed, deleted, moved or pasted there (extract first).
-        if crate::core::archive_view::split(&explorer.current_nav().current).is_some()
+        if crate::core::archive_view::split_known(&explorer.current_nav().current).flatten().is_some()
             && matches!(
                 &action,
                 ItemViewerAction::CreateFolder
@@ -6643,6 +6892,12 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                     )
             )
         {
+            if matches!(
+                &action,
+                ItemViewerAction::Context(ItemViewerContextAction::RenameRequest(..))
+            ) {
+                explorer.rename_state = None;
+            }
             return;
         }
 
@@ -6650,7 +6905,8 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
             // Handled by `handle_remote_action` (only offered for remote items).
             ItemViewerAction::RemoteDownloadTo(_) => {}
             ItemViewerAction::OpenWithDefault(paths)
-                if !paths.is_empty() && paths.iter().all(|p| crate::core::archive_view::is_inside_archive(p)) =>
+                if !paths.is_empty()
+                    && paths.iter().all(|p| crate::core::archive_view::is_inside_archive_known(p)) =>
             {
                 for path in paths {
                     explorer.open_from_archive(path);
@@ -7066,6 +7322,7 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                     new_name: name,
                     should_focus: true,
                     validation_error_show: false,
+                    drawn_frame: None,
                 });
             }
             ItemViewerAction::ToggleQuickLook => {
@@ -7162,36 +7419,16 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                 // gives drag-and-drop the exact same themed conflict modal,
                 // safe rename-on-collision staging, and progress notification
                 // that paste already has.
-                let before_entries = MainWindow::directory_child_paths(&target_dir);
-                let conflicting_names: Vec<String> = sources
-                    .iter()
-                    .filter_map(|p| {
-                        let name = p.file_name()?.to_string_lossy().to_string();
-                        target_dir.join(&name).exists().then_some(name)
-                    })
-                    .collect();
-
-                if !conflicting_names.is_empty() {
-                    explorer.pending_paste_conflict = Some(PasteConflictPrompt {
-                        paths: sources,
-                        target_dir,
-                        before_entries,
-                        is_cut: true,
-                        side,
-                        conflicting_names,
-                    });
-                } else {
-                    explorer.start_robocopy_paste(
-                        sources,
-                        target_dir,
-                        before_entries,
-                        true,
-                        side,
-                        HashMap::new(),
-                        HashMap::new(),
-                        PasteOrigin::UserAction,
-                    );
-                }
+                explorer.begin_paste(
+                    sources,
+                    target_dir,
+                    true,
+                    side,
+                    HashMap::new(),
+                    HashMap::new(),
+                    PasteOrigin::UserAction,
+                    PasteKind::Ask,
+                );
 
                 {
                     let view = explorer.active_tab_mut().view_mut(side);

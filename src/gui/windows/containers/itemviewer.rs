@@ -408,7 +408,10 @@ pub fn draw_item_viewer(
             rename_state,
             is_loading,
             network_share_error,
-            settings_window.current_settings.double_click_navigates_up,
+            &current_dir,
+            paste_enabled,
+            settings_window,
+            hwnd,
         )
         .or(action);
     }
@@ -642,12 +645,19 @@ pub fn draw_item_viewer(
                     let mut selected_indices = Vec::with_capacity(pending_paths.len());
                     let mut all_found = true;
 
+                    // One pass over the list rather than one per path: a
+                    // paste of thousands of files selects every one of them,
+                    // and searching the list for each froze the window for
+                    // half a second as the copy finished.
+                    let row_of: HashMap<&std::path::Path, usize> = filter_state
+                        .cached_indices
+                        .iter()
+                        .enumerate()
+                        .map(|(row, &i)| (files[i].path.as_path(), row))
+                        .collect();
+
                     for path in &pending_paths {
-                        if let Some(idx) = filter_state
-                            .cached_indices
-                            .iter()
-                            .position(|&i| &files[i].path == path)
-                        {
+                        if let Some(&idx) = row_of.get(path.as_path()) {
                             selected_indices.push(idx);
                         } else {
                             all_found = false;
@@ -657,7 +667,10 @@ pub fn draw_item_viewer(
 
                     if all_found && !selected_indices.is_empty() {
                         selected_indices.sort_unstable();
-                        table = table.scroll_to_row(selected_indices[0], Some(egui::Align::Center));
+                        if !explorer_state.pending_selection_quiet {
+                            table =
+                                table.scroll_to_row(selected_indices[0], Some(egui::Align::Center));
+                        }
 
                         explorer_state.selected_paths.clear();
                         for path in pending_paths {
@@ -1038,6 +1051,7 @@ pub fn draw_item_viewer(
                                             hwnd,
                                             icon_cache,
                                             is_search_view,
+                                            &mut files.iter().map(|f| (f.path.as_path(), f.is_dir)),
                                         );
                                     });
                             }

@@ -26,6 +26,9 @@ pub struct ExplorerState {
     pub selection_anchor: Option<usize>,
     pub selection_focus: Option<usize>,
     pub pending_selection_paths: Option<Vec<PathBuf>>, // select after refresh
+    /// Put the pending selection back without scrolling to it: a refresh the
+    /// user did not ask for should leave the list where they had it.
+    pub pending_selection_quiet: bool,
     pub non_ntfs_popup_path: Option<PathBuf>,
     pub windows_context_menu_cache: Option<WindowsContextMenuCache>,
     pub navigation_history: HashMap<PathBuf, PathBuf>, // parent_dir -> last_visited_child
@@ -124,6 +127,11 @@ pub struct TabView {
     /// A path typed into the address bar whose existence is being checked in
     /// the background (the check waits on a server that isn't answering).
     pub breadcrumb_path_check: Option<PathCheck>,
+    /// Set while a load is waiting to hear whether a name in the path such
+    /// as `backup.zip` or `app.db` is a file to look inside or a folder
+    /// (asked in the background). The load is started again, with this
+    /// fallback, once the answer is in.
+    pub awaiting_path_kind: Option<crate::gui::windows::mainwindow_imp::DisplayModeFallback>,
     pub breadcrumb_path_error_animation_time: f64,
     pub sort_column: crate::gui::utils::SortColumn,
     pub sort_ascending: bool,
@@ -229,6 +237,7 @@ impl TabView {
             breadcrumb_select_all_on_focus: false,
             breadcrumb_path_error: false,
             breadcrumb_path_check: None,
+            awaiting_path_kind: None,
             breadcrumb_path_error_animation_time: 0.0,
             sort_column: default_sort_column,
             sort_ascending: default_sort_ascending,
@@ -1136,6 +1145,9 @@ pub struct RenameState {
     pub new_name: String,
     pub should_focus: bool,
     pub validation_error_show: bool,
+    /// The frame its edit box was last drawn in; `None` until it has been.
+    /// See `MainWindow::end_rename_that_left_the_screen`.
+    pub drawn_frame: Option<u64>,
 }
 
 /// Find-in-preview state for `ItemViewerDisplayMode::Preview`'s content pane
