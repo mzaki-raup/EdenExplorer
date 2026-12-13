@@ -65,7 +65,6 @@ pub fn draw_itemviewer_navigation_bar(
     palette: &ThemePalette,
     is_favorited: bool,
     drag_active: bool,
-    drag_hover_target: Option<PathBuf>,
     address_bar_own_row: bool,
     tags: &[TagGroup],
     saved_search_count: usize,
@@ -85,7 +84,6 @@ pub fn draw_itemviewer_navigation_bar(
     let pointer_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
     let pointer_released =
         ui.input(|i| i.pointer.any_released() && i.pointer.interact_pos().is_some());
-    let hovered_target_ref = drag_hover_target.as_ref();
     let mut breadcrumb_drop_target: Option<PathBuf> = None;
     let pointer_in_tabbar = pointer_pos
         .map(|pos| tabbar_rect.contains(pos))
@@ -114,7 +112,6 @@ pub fn draw_itemviewer_navigation_bar(
                 tab_id,
                 palette,
                 drag_active,
-                hovered_target_ref,
                 pointer_pos,
                 pointer_released,
                 &mut breadcrumb_drop_target,
@@ -192,7 +189,6 @@ pub fn draw_itemviewer_navigation_bar(
                 tab_id,
                 palette,
                 drag_active,
-                hovered_target_ref,
                 pointer_pos,
                 pointer_released,
                 &mut breadcrumb_drop_target,
@@ -257,7 +253,6 @@ fn draw_bordered_breadcrumb(
     tab_id: u64,
     palette: &ThemePalette,
     drag_active: bool,
-    hovered_target_ref: Option<&PathBuf>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     breadcrumb_drop_target: &mut Option<PathBuf>,
@@ -365,7 +360,6 @@ fn draw_bordered_breadcrumb(
         tab_id,
         palette,
         drag_active,
-        hovered_target_ref,
         pointer_pos,
         pointer_released,
         breadcrumb_drop_target,
@@ -573,7 +567,6 @@ fn draw_breadcrumb_row_contents(
     tab_id: u64,
     palette: &ThemePalette,
     drag_active: bool,
-    hovered_target_ref: Option<&PathBuf>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     breadcrumb_drop_target: &mut Option<PathBuf>,
@@ -960,7 +953,6 @@ fn draw_breadcrumb_row_contents(
                     &segments,
                     palette,
                     drag_active,
-                    hovered_target_ref,
                     pointer_pos,
                     pointer_released,
                     breadcrumb_drop_target,
@@ -1812,7 +1804,6 @@ fn handle_breadcrumb_drag(
     segments: &[RenderedBreadcrumb],
     palette: &ThemePalette,
     drag_active: bool,
-    hovered_target_ref: Option<&PathBuf>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     breadcrumb_drop_target: &mut Option<PathBuf>,
@@ -1828,13 +1819,7 @@ fn handle_breadcrumb_drag(
         Some(&crumb.path)
     };
 
-    let hovered = breadcrumb_target_path
-        .and_then(|target_path| hovered_target_ref.map(|target| target == target_path))
-        .unwrap_or_else(|| {
-            pointer_pos
-                .map(|pointer| resp.rect.contains(pointer))
-                .unwrap_or(false)
-        });
+    let hovered = pointer_pos.is_some_and(|pointer| resp.rect.contains(pointer));
 
     if !hovered {
         return;

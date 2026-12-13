@@ -85,7 +85,6 @@ pub fn draw_tabs(
     hwnd: Option<HWND>,
     scroll_to_id: Option<u64>,
     drag_active: bool,
-    drag_hover_target: Option<PathBuf>,
     icon_cache: &IconCache,
     dragging_tab_index: &mut Option<usize>,
     tab_groups: &[TabGroup],
@@ -98,7 +97,6 @@ pub fn draw_tabs(
     let pointer_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
     let pointer_released =
         ui.input(|i| i.pointer.any_released() && i.pointer.interact_pos().is_some());
-    let hovered_target_ref = drag_hover_target.as_ref();
     let mut tab_drop_target: Option<PathBuf> = None;
     let full_width = ui.available_width();
     let spacing = tab_gap;
@@ -160,15 +158,11 @@ pub fn draw_tabs(
                         }
 
                         if drag_active && tab.id != active_id {
-                            let hovered = hovered_target_ref
-                                .map(|target| target == &tab.full_path)
-                                .unwrap_or_else(|| {
-                                    pointer_pos
-                                        .map(|pointer| rect.contains(pointer))
-                                        .unwrap_or(false)
-                                });
+                            let hovered =
+                                pointer_pos.is_some_and(|pointer| rect.contains(pointer));
 
                             if hovered {
+                                crate::gui::dragdrop::note_drop_hover(ui.ctx(), &tab.full_path);
                                 let painter = ui
                                     .ctx()
                                     .layer_painter(egui::LayerId::new(

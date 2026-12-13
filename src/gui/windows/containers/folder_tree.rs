@@ -61,7 +61,6 @@ pub struct TreeOptions<'a> {
     pub current: &'a Path,
     pub show_hidden: bool,
     pub drag_active: bool,
-    pub drag_hover_target: Option<&'a PathBuf>,
     pub pointer_released: bool,
     /// `None` when spring-loaded folders are off.
     pub spring_delay: Option<Duration>,
@@ -262,12 +261,10 @@ pub fn draw_folder_tree(
         };
         // Drag hover: drop target and spring-open.
         if opts.drag_active {
-            let hovered = opts
-                .drag_hover_target
-                .map(|t| t == path)
-                // Clip-aware: the row may extend past the sidebar's edge.
-                .unwrap_or_else(|| ui.rect_contains_pointer(rect));
+            // Clip-aware: the row may extend past the sidebar's edge.
+            let hovered = ui.rect_contains_pointer(rect);
             if hovered {
+                crate::gui::dragdrop::note_drop_hover(ui.ctx(), path);
                 hovered_during_drag = Some(path.clone());
                 hovered_rect = Some(rect);
                 if opts.pointer_released {

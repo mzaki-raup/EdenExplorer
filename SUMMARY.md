@@ -86,7 +86,7 @@ The README's feature tables are the authoritative list. In outline:
 - Bulk Rename with live preview (find/replace or regex, placeholders, collision detection), Explorer-style click-pause-click inline rename
 - Checksums (CRC32/MD5/SHA-1/SHA-256 with paste-to-verify), Compress to zip, Create Shortcut, Send To groups, New File templates
 - Selection tools: Invert, Select By Pattern, an optional checkbox column, Shift/Ctrl+click to deselect
-- Drag and drop within and between panes, onto breadcrumbs/tabs/sidebar folders, and to/from native Windows applications
+- Drag and drop within and between panes, onto breadcrumbs/tabs/sidebar folders, and to/from native Windows applications (files from another program go into the folder under the pointer; the app registers its own OLE drop target, `gui/windows/dragdrop.rs`, in place of winit's)
 
 **Search**
 - Global search (`Ctrl+F`) with a "This folder" / "Everywhere" scope, powered by voidtools Everything with a built-in fallback; both accept wildcards and `ext:` / `size:` / `modified:` / `content:` filters

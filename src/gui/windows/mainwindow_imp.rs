@@ -6850,6 +6850,22 @@ pub(crate) fn open_with_default_program(path: &Path) {
     }
 }
 
+/// Whether two paths start at the same drive or the same network share.
+pub(crate) fn same_drive(a: &Path, b: &Path) -> bool {
+    a.components().next() == b.components().next()
+}
+
+/// Whether files can be dropped into `target`: not This PC, the Recycle Bin,
+/// Settings, a tag or search view, or the inside of an archive or database.
+pub(crate) fn can_take_dropped_files(target: &Path) -> bool {
+    !(crate::core::launch::is_virtual_path(target)
+        || target.to_string_lossy() == SETTINGS_PATH
+        || parse_tag_view_path(target).is_some()
+        || parse_search_view_path(target).is_some()
+        || crate::core::archive_view::split_known(target).flatten().is_some()
+        || crate::core::sqlite::split_known(target).flatten().is_some())
+}
+
 pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer: &mut MainWindow) {
     // Remote locations (SFTP, FTP, WebDAV, S3) handle their own.
     let pending_action = pending_action.and_then(|action| explorer.handle_remote_action(action));
@@ -6870,7 +6886,6 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                 | ItemViewerAction::OpenInNewTab(_)
                 | ItemViewerAction::OpenInSplitView(_)
                 | ItemViewerAction::StartEdit(_)
-                | ItemViewerAction::FilesDropped(_)
                 | ItemViewerAction::MoveItems { .. }
                 | ItemViewerAction::Context(ItemViewerContextAction::Copy(_))
                 | ItemViewerAction::Context(ItemViewerContextAction::CopyPath(_))
@@ -6897,7 +6912,6 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                 ItemViewerAction::CreateFolder
                     | ItemViewerAction::CreateFileFromTemplate(_)
                     | ItemViewerAction::CreateShortcutHere
-                    | ItemViewerAction::FilesDropped(_)
                     | ItemViewerAction::StartEdit(_)
                     | ItemViewerAction::Context(
                         ItemViewerContextAction::Delete(..)
@@ -7353,19 +7367,20 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
             // own Replace/Skip/Rename. This used to check each file and then
             // run the whole copy through `IFileOperation` right here, with
             // the window waiting on it from the first check to the last byte.
-            ItemViewerAction::FilesDropped(dropped) => {
-                let nav = explorer.current_nav();
-                if nav.is_root() || nav.is_settings() || nav.is_tag_view() || nav.is_search_view() {
+            ItemViewerAction::FilesDropped {
+                sources,
+                target_dir,
+            } => {
+                if !can_take_dropped_files(&target_dir) {
                     return;
                 }
-                let target_dir = nav.current.clone();
                 // What a plain drop means in Explorer: a move within a drive,
                 // a copy across drives. Dropped back into its own folder, an
                 // item has nowhere to go.
-                let (moved, copied): (Vec<PathBuf>, Vec<PathBuf>) = dropped
+                let (moved, copied): (Vec<PathBuf>, Vec<PathBuf>) = sources
                     .into_iter()
                     .filter(|source| source.parent() != Some(target_dir.as_path()))
-                    .partition(|source| source.components().next() == target_dir.components().next());
+                    .partition(|source| same_drive(source, &target_dir));
                 for (sources, is_cut) in [(moved, true), (copied, false)] {
                     explorer.begin_paste(
                         sources,
@@ -8107,4 +8122,29 @@ mod same_folder_tests {
         assert!(!same_folder(Path::new(r"C:\Photos"), Path::new(r"C:\Photos2")));
     }
 
+}
+
+#[cfg(test)]
+mod dropped_files_tests {
+    use super::{can_take_dropped_files, same_drive};
+    use crate::core::fs::{MY_PC_PATH, MY_RECYCLE_BIN_PATH, SETTINGS_PATH};
+    use std::path::Path;
+
+    #[test]
+    fn a_drive_letter_or_a_share_decides_move_or_copy() {
+        assert!(same_drive(Path::new(r"C:\a\b.txt"), Path::new(r"c:\other")));
+        assert!(!same_drive(Path::new(r"C:\a\b.txt"), Path::new(r"D:\a")));
+        assert!(same_drive(Path::new(r"\\nas\media\a.mkv"), Path::new(r"\\nas\media\films")));
+        assert!(!same_drive(Path::new(r"\\nas\media\a.mkv"), Path::new(r"\\nas\backup")));
+        assert!(!same_drive(Path::new(r"C:\a"), Path::new(r"\\nas\media")));
+    }
+
+    #[test]
+    fn views_that_are_not_folders_take_no_files() {
+        assert!(can_take_dropped_files(Path::new(r"C:\Users")));
+        assert!(!can_take_dropped_files(Path::new(MY_PC_PATH)));
+        assert!(!can_take_dropped_files(Path::new(MY_RECYCLE_BIN_PATH)));
+        assert!(!can_take_dropped_files(Path::new(SETTINGS_PATH)));
+        assert!(!can_take_dropped_files(&crate::core::fs::tag_view_path(7)));
+    }
 }

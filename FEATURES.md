@@ -111,6 +111,7 @@
   <li><b>Drag and drop files and folders</b> within the Explorer</li>
   <li><b>Drag and drop into breadcrumb folders</b> and directory tabs</li>
   <li><b>Drag and drop to native Windows applications</b>, Desktop, File Explorer, and other OS objects</li>
+  <li><b>Drag and drop from other programs</b> into the folder under the pointer - a folder in the list, a breadcrumb, a tab, a sidebar folder, or the pane itself; moved within a drive, copied across drives</li>
   <li><b>Windows Shell integration</b> with optional native Windows registry context menu commands</li>
   <li><b>Custom Context Menu</b> commands and <b>Send To</b> destinations, with a reorderable right-click menu</li>
   <li><b>Extract archives</b> - zip, 7z, tar, tar.gz, tar.bz2, tar.xz, gz, bz2, xz (rar and more via 7-Zip): Extract Here, Extract To "name\", Extract Each To Its Own Folder, Extract To…, with progress and Cancel</li>

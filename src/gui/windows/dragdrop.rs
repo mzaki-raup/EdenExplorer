@@ -1,11 +1,12 @@
-use crate::gui::dragdrop::{DragDropBackend, DropTargets, NativeDropCommand};
-use crate::gui::windows::mainwindow_imp::create_data_object;
+use crate::gui::dragdrop::{DragDropBackend, DropAnswer, InboundPointer};
+use crate::gui::windows::mainwindow_imp::{create_data_object, same_drive};
 use crate::gui::windows::windowsoverrides::request_repaint;
 use eframe::egui;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT,
 };
@@ -15,11 +16,16 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Ole::{
     CF_HDROP, DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl,
-    ReleaseStgMedium,
+    OleInitialize, ReleaseStgMedium,
 };
-use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE};
+use windows::Win32::System::Ole::{
+    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+};
 use windows::Win32::System::Ole::{RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::Shell::DragQueryFileW;
 use windows::Win32::UI::Shell::HDROP;
 use windows::core::{BOOL, Error, HRESULT, Result, implement};
@@ -30,44 +36,76 @@ lazy_static::lazy_static! {
 }
 
 struct DropShared {
-    targets: RwLock<DropTargets>,
-    commands: Mutex<VecDeque<NativeDropCommand>>,
     drag_active: RwLock<bool>,
     inbound_drag_active: RwLock<bool>,
-    hovered_target: RwLock<Option<PathBuf>>,
     scale_factor: RwLock<f32>,
+    /// What an inbound drag is carrying, read once when it enters the window.
+    inbound_sources: RwLock<Vec<PathBuf>>,
+    /// Where its pointer is, in egui points. Kept after the drop until the
+    /// window has taken the files, so that frame is drawn with the pointer
+    /// where they were released.
+    inbound_pos: RwLock<Option<egui::Pos2>>,
+    pointer_left: AtomicBool,
+    answer: RwLock<Option<DropAnswer>>,
+    dropped: Mutex<Option<Vec<PathBuf>>>,
+    buttons_up_since: Mutex<Option<Instant>>,
 }
+
+/// How long every mouse button may be up before a drag that never said it
+/// had ended is given up on. A drop is reported within a few milliseconds.
+const ABANDONED_AFTER: Duration = Duration::from_millis(700);
 
 impl DropShared {
     fn new() -> Self {
         Self {
-            targets: RwLock::new(DropTargets::default()),
-            commands: Mutex::new(VecDeque::new()),
             drag_active: RwLock::new(false),
             inbound_drag_active: RwLock::new(false),
-            hovered_target: RwLock::new(None),
             scale_factor: RwLock::new(1.0),
+            inbound_sources: RwLock::new(Vec::new()),
+            inbound_pos: RwLock::new(None),
+            pointer_left: AtomicBool::new(false),
+            answer: RwLock::new(None),
+            dropped: Mutex::new(None),
+            buttons_up_since: Mutex::new(None),
         }
     }
 
-    fn push_command(&self, command: NativeDropCommand) {
-        if let Ok(mut queue) = self.commands.lock() {
-            queue.push_back(command);
+    fn end_inbound_drag(&self) {
+        self.set_drag_active(false);
+        self.set_inbound_drag_active(false);
+        self.set_inbound_sources(Vec::new());
+        self.set_inbound_pos(None);
+        self.set_answer(None);
+        self.pointer_left.store(true, Ordering::Relaxed);
+    }
+
+    /// A drag is ended by a call from the program it started in. One that
+    /// crashed or was closed never makes that call, and the window would go
+    /// on believing files are held over it, with the pointer pinned where
+    /// they were last seen. No drag outlives its mouse button. Returns
+    /// whether the drag is in that doubtful state: still claimed, nothing held.
+    fn give_up_if_abandoned(&self) -> bool {
+        let Ok(mut up_since) = self.buttons_up_since.lock() else {
+            return false;
+        };
+        let held = self.is_inbound_drag_active()
+            && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+                .iter()
+                .any(|button| unsafe { GetAsyncKeyState(button.0 as i32) } < 0);
+        if !self.is_inbound_drag_active() || held {
+            *up_since = None;
+            return false;
         }
-    }
-
-    fn pop_command(&self) -> Option<NativeDropCommand> {
-        self.commands.lock().ok()?.pop_front()
-    }
-
-    fn targets(&self) -> DropTargets {
-        self.targets.read().map(|t| t.clone()).unwrap_or_default()
-    }
-
-    fn set_targets(&self, targets: DropTargets) {
-        if let Ok(mut current) = self.targets.write() {
-            *current = targets;
+        match *up_since {
+            Some(since) if since.elapsed() >= ABANDONED_AFTER => {
+                *up_since = None;
+                self.end_inbound_drag();
+            }
+            Some(_) => {}
+            None => *up_since = Some(Instant::now()),
         }
+        request_repaint();
+        true
     }
 
     fn set_drag_active(&self, active: bool) {
@@ -90,16 +128,6 @@ impl DropShared {
         self.inbound_drag_active.read().map(|v| *v).unwrap_or(false)
     }
 
-    fn set_hovered_target(&self, target: Option<PathBuf>) {
-        if let Ok(mut current) = self.hovered_target.write() {
-            *current = target;
-        }
-    }
-
-    fn hovered_target(&self) -> Option<PathBuf> {
-        self.hovered_target.read().ok().and_then(|v| v.clone())
-    }
-
     fn set_scale_factor(&self, scale_factor: f32) {
         if let Ok(mut current) = self.scale_factor.write() {
             *current = scale_factor.max(0.1);
@@ -108,6 +136,51 @@ impl DropShared {
 
     fn scale_factor(&self) -> f32 {
         self.scale_factor.read().map(|v| *v).unwrap_or(1.0).max(0.1)
+    }
+
+    fn set_inbound_sources(&self, sources: Vec<PathBuf>) {
+        if let Ok(mut current) = self.inbound_sources.write() {
+            *current = sources;
+        }
+    }
+
+    fn carries_files(&self) -> bool {
+        self.inbound_sources.read().map(|sources| !sources.is_empty()).unwrap_or(false)
+    }
+
+    fn set_inbound_pos(&self, pos: Option<egui::Pos2>) {
+        if let Ok(mut current) = self.inbound_pos.write() {
+            *current = pos;
+        }
+    }
+
+    fn set_answer(&self, answer: Option<DropAnswer>) {
+        if let Ok(mut current) = self.answer.write() {
+            *current = answer;
+        }
+    }
+
+    /// The cursor for the drag: a move when everything carried is on the
+    /// target's own drive, otherwise the copy it will be. Until a frame has
+    /// said where a drop would go it is shown as a copy.
+    fn effect(&self) -> DROPEFFECT {
+        let (Ok(sources), Ok(answer)) = (self.inbound_sources.read(), self.answer.read()) else {
+            return DROPEFFECT_NONE;
+        };
+        if sources.is_empty() {
+            return DROPEFFECT_NONE;
+        }
+        match answer.as_ref() {
+            None => DROPEFFECT_COPY,
+            Some(DropAnswer::Refused) => DROPEFFECT_NONE,
+            Some(DropAnswer::Folder(target)) => {
+                if sources.iter().all(|source| same_drive(source, target)) {
+                    DROPEFFECT_MOVE
+                } else {
+                    DROPEFFECT_COPY
+                }
+            }
+        }
     }
 }
 
@@ -146,7 +219,7 @@ fn active_hwnd() -> Option<HWND> {
         .and_then(|hwnd| hwnd.map(|raw| HWND(raw as *mut core::ffi::c_void)))
 }
 
-fn hit_test_target_at(pt: windows::Win32::Foundation::POINTL) -> Option<PathBuf> {
+fn client_pos(pt: windows::Win32::Foundation::POINTL) -> Option<egui::Pos2> {
     let shared = active_shared()?;
     let hwnd = active_hwnd()?;
     let scale = shared.scale_factor();
@@ -156,53 +229,31 @@ fn hit_test_target_at(pt: windows::Win32::Foundation::POINTL) -> Option<PathBuf>
             return None;
         }
     }
-    let pos = egui::pos2(client_pt.x as f32 / scale, client_pt.y as f32 / scale);
-    let targets = shared.targets();
-
-    let ordered = [
-        &targets.breadcrumb_target,
-        &targets.tab_target,
-        &targets.item_target,
-    ];
-
-    for region in ordered {
-        if let (Some(target), Some(rect)) = (&region.target, region.rect) {
-            if rect.contains(pos) {
-                return Some(target.clone());
-            }
-        }
-    }
-
-    None
-}
-
-impl WindowDropTarget {
-    fn current_effect(target: Option<PathBuf>) -> DROPEFFECT {
-        if target.is_some() {
-            DROPEFFECT_MOVE
-        } else {
-            DROPEFFECT_COPY
-        }
-    }
+    Some(egui::pos2(client_pt.x as f32 / scale, client_pt.y as f32 / scale))
 }
 
 impl IDropTarget_Impl for WindowDropTarget_Impl {
     fn DragEnter(
         &self,
-        _pdataobj: windows::core::Ref<'_, IDataObject>,
+        pdataobj: windows::core::Ref<'_, IDataObject>,
         _grfkeystate: MODIFIERKEYS_FLAGS,
-        _pt: &windows::Win32::Foundation::POINTL,
+        pt: &windows::Win32::Foundation::POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let target = hit_test_target_at(*_pt);
+        let mut effect = DROPEFFECT_NONE;
         if let Some(shared) = active_shared() {
-            shared.set_drag_active(true);
-            shared.set_inbound_drag_active(true);
-            shared.set_hovered_target(target.clone());
+            shared.set_inbound_sources(read_paths_from_data_object(pdataobj).unwrap_or_default());
+            shared.set_answer(None);
+            if shared.carries_files() {
+                shared.set_drag_active(true);
+                shared.set_inbound_drag_active(true);
+                shared.set_inbound_pos(client_pos(*pt));
+            }
+            effect = shared.effect();
         }
         request_repaint();
         unsafe {
-            *pdweffect = WindowDropTarget::current_effect(target);
+            *pdweffect = effect;
         }
         Ok(())
     }
@@ -210,26 +261,26 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
     fn DragOver(
         &self,
         _grfkeystate: MODIFIERKEYS_FLAGS,
-        _pt: &windows::Win32::Foundation::POINTL,
+        pt: &windows::Win32::Foundation::POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let target = hit_test_target_at(*_pt);
+        let mut effect = DROPEFFECT_NONE;
         if let Some(shared) = active_shared() {
-            shared.set_hovered_target(target.clone());
-            shared.set_inbound_drag_active(true);
+            if shared.carries_files() {
+                shared.set_inbound_pos(client_pos(*pt));
+            }
+            effect = shared.effect();
         }
         request_repaint();
         unsafe {
-            *pdweffect = WindowDropTarget::current_effect(target);
+            *pdweffect = effect;
         }
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
         if let Some(shared) = active_shared() {
-            shared.set_drag_active(false);
-            shared.set_inbound_drag_active(false);
-            shared.set_hovered_target(None);
+            shared.end_inbound_drag();
         }
         request_repaint();
         Ok(())
@@ -239,32 +290,29 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         &self,
         pdataobj: windows::core::Ref<'_, IDataObject>,
         _grfkeystate: MODIFIERKEYS_FLAGS,
-        _pt: &windows::Win32::Foundation::POINTL,
+        pt: &windows::Win32::Foundation::POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let target = hit_test_target_at(*_pt);
+        // Always a copy as far as the other program is told, also when the
+        // files are about to be moved: the move is this app's own to finish,
+        // and a source that hears "moved" may delete what it handed over.
+        unsafe {
+            *pdweffect = DROPEFFECT_COPY;
+        }
         request_repaint();
         let Some(shared) = active_shared() else {
             return Ok(());
         };
-        let sources = read_paths_from_data_object(pdataobj)?;
-
-        let command = if let Some(target_dir) = target.clone() {
-            NativeDropCommand::MoveFiles {
-                sources,
-                target_dir,
-            }
-        } else {
-            NativeDropCommand::ImportFiles(sources)
-        };
-
-        shared.push_command(command);
+        let sources = read_paths_from_data_object(pdataobj);
         shared.set_drag_active(false);
         shared.set_inbound_drag_active(false);
-        shared.set_hovered_target(None);
+        shared.set_inbound_sources(Vec::new());
+        shared.set_answer(None);
 
-        unsafe {
-            *pdweffect = WindowDropTarget::current_effect(target);
+        let sources = sources?;
+        shared.set_inbound_pos(client_pos(*pt));
+        if let Ok(mut dropped) = shared.dropped.lock() {
+            *dropped = Some(sources);
         }
         Ok(())
     }
@@ -332,11 +380,17 @@ impl WindowsDragDropBackend {
         let drop_target = hwnd.and_then(|hwnd| {
             let target: IDropTarget = WindowDropTarget.into();
 
+            // winit would do both of these itself, with a drop target that
+            // reports no pointer position; `main.rs` turns that off so this
+            // one can be registered. Dragging out needs OLE initialised too.
             unsafe {
-                if RegisterDragDrop(hwnd, &target).is_ok() {
-                    Some(target)
-                } else {
-                    None
+                let _ = OleInitialize(None);
+                match RegisterDragDrop(hwnd, &target) {
+                    Ok(()) => Some(target),
+                    Err(e) => {
+                        eprintln!("Failed to register the drop target: {e}");
+                        None
+                    }
                 }
             }
         });
@@ -390,7 +444,6 @@ impl DragDropBackend for WindowsDragDropBackend {
             )
         };
         self.shared.set_drag_active(false);
-        self.shared.set_hovered_target(None);
 
         result.is_ok()
     }
@@ -403,19 +456,30 @@ impl DragDropBackend for WindowsDragDropBackend {
         self.shared.is_inbound_drag_active()
     }
 
-    fn hovered_drop_target(&self) -> Option<PathBuf> {
-        self.shared.hovered_target()
-    }
-
     fn set_scale_factor(&self, scale_factor: f32) {
         self.shared.set_scale_factor(scale_factor);
     }
 
-    fn update_drop_targets(&self, targets: DropTargets) {
-        self.shared.set_targets(targets);
+    fn inbound_pointer(&self) -> Option<InboundPointer> {
+        let doubtful = self.shared.give_up_if_abandoned();
+        if !doubtful
+            && let Some(pos) = self.shared.inbound_pos.read().ok().and_then(|pos| *pos)
+        {
+            return Some(InboundPointer::At(pos));
+        }
+        self.shared
+            .pointer_left
+            .swap(false, Ordering::Relaxed)
+            .then_some(InboundPointer::Left)
     }
 
-    fn poll_command(&self) -> Option<NativeDropCommand> {
-        self.shared.pop_command()
+    fn set_drop_answer(&self, answer: DropAnswer) {
+        self.shared.set_answer(Some(answer));
+    }
+
+    fn take_drop(&self) -> Option<Vec<PathBuf>> {
+        let dropped = self.shared.dropped.lock().ok()?.take()?;
+        self.shared.set_inbound_pos(None);
+        Some(dropped)
     }
 }

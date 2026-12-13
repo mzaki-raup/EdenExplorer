@@ -1,5 +1,5 @@
 use crate::core::fs::SETTINGS_PATH;
-use crate::gui::dragdrop::DropTargets;
+use crate::gui::dragdrop::note_drop_hover;
 use crate::gui::i18n::I18n;
 use crate::gui::icons::IconCache;
 use crate::gui::theme::ThemePalette;
@@ -56,20 +56,18 @@ pub fn draw_tab_content(
     file_size_text_cache: &mut HashMap<PathBuf, (u64, String)>,
     folder_size_text_cache: &mut HashMap<PathBuf, (u64, bool, String)>,
     drive_size_text_cache: &mut HashMap<PathBuf, (u64, u64, String)>,
-    external_drag_to_internal_hover: &mut bool,
     drag_active: bool,
     native_drag_active: bool,
-    drag_hover_target: Option<PathBuf>,
     tags_state: &mut TagsState,
     theme_customizer: &mut ThemeCustomizer,
     settings_window: &mut SettingsWindow,
     favorites: &mut Vec<FavoriteItem>,
-    drop_targets: &mut DropTargets,
     is_focused: bool,
     is_split_pane: bool,
     saved_search_count: usize,
 ) -> (Option<ItemViewerNavBarAction>, Option<ItemViewerAction>) {
     let viewport_width = ui.available_width();
+    let pane_rect = ui.max_rect();
     let is_drive_view = view.nav.is_root();
     let is_recycle_bin_view = view.nav.is_recycle_bin();
     let is_settings_view = view.nav.current.to_string_lossy() == SETTINGS_PATH;
@@ -144,7 +142,6 @@ pub fn draw_tab_content(
                     palette,
                     is_favorited,
                     drag_active,
-                    drag_hover_target.clone(),
                     address_bar_own_row,
                     &tags_state.groups,
                     saved_search_count,
@@ -237,11 +234,9 @@ pub fn draw_tab_content(
                         file_size_text_cache,
                         folder_size_text_cache,
                         drive_size_text_cache,
-                        external_drag_to_internal_hover,
                         &mut tabbar_action,
                         drag_active,
                         native_drag_active,
-                        drag_hover_target.clone(),
                         &mut hovered_drop_target,
                         &mut hovered_drop_target_rect,
                         tags_state,
@@ -287,11 +282,9 @@ pub fn draw_tab_content(
                                 file_size_text_cache,
                                 folder_size_text_cache,
                                 drive_size_text_cache,
-                                external_drag_to_internal_hover,
                                 &mut tabbar_action,
                                 drag_active,
                                 native_drag_active,
-                                drag_hover_target.clone(),
                                 &mut hovered_drop_target,
                                 &mut hovered_drop_target_rect,
                                 tags_state,
@@ -327,9 +320,6 @@ pub fn draw_tab_content(
                 );
             });
 
-            drop_targets.item_target.target = hovered_drop_target.clone();
-            drop_targets.item_target.rect = hovered_drop_target_rect;
-
             // Spring-loaded folders: resting on a folder (a row or a
             // breadcrumb) while dragging opens it, so the drop can go deeper.
             let spring_ms = settings_window.current_settings.ui_prefs.spring_load_ms;
@@ -364,12 +354,20 @@ pub fn draw_tab_content(
                     spring_ctx.request_repaint();
                 }
             }
-            drop_targets.breadcrumb_target.target = tabbar_action
-                .as_ref()
-                .and_then(|a| a.move_files_to_breadcrumb_dir.clone());
-            drop_targets.breadcrumb_target.rect = tabbar_action
-                .as_ref()
-                .and_then(|a| a.move_files_to_breadcrumb_dir_rect);
+            // For a drag from another program: the folder a drop on this
+            // pane belongs to. A row in the Recycle Bin is not somewhere to
+            // put files, so there it is the view itself, which takes none.
+            let pointer_in_pane =
+                spring_ctx.pointer_hover_pos().is_some_and(|pointer| pane_rect.contains(pointer));
+            if native_drag_active && pointer_in_pane {
+                let under_pointer = hovered_drop_target
+                    .clone()
+                    .filter(|_| !is_recycle_bin_view)
+                    .or_else(|| {
+                        tabbar_action.as_ref().and_then(|a| a.drag_hover.clone()).map(|(path, _)| path)
+                    });
+                note_drop_hover(&spring_ctx, under_pointer.as_deref().unwrap_or(&view.nav.current));
+            }
 
             strip.cell(|ui| {
                 // The strip itself is always drawn - it carries the version

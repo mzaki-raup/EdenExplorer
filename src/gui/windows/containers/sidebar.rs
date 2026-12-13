@@ -224,7 +224,6 @@ pub fn draw_sidebar(
     sidebar_state: &mut SidebarState,
     palette: &ThemePalette,
     drag_active: bool,
-    drag_hover_target: Option<PathBuf>,
     tags_state: &TagsState,
     saved_searches_state: &mut SavedSearchesState,
     recent_locations_state: &RecentLocationsState,
@@ -245,7 +244,6 @@ pub fn draw_sidebar(
     let pointer_released = ui.ctx().input(|i| i.pointer.primary_released());
     let mut tab_drop_target: Option<PathBuf> = None;
     let mut tree_header_toggled = false;
-    let hovered_target_ref = drag_hover_target.as_ref();
 
     const FOOTER_HEIGHT: f32 = 54.0;
     let scroll_height = (ui.available_height() - FOOTER_HEIGHT).max(0.0);
@@ -583,7 +581,6 @@ pub fn draw_sidebar(
                                     current: tree.current,
                                     show_hidden: tree.show_hidden,
                                     drag_active,
-                                    drag_hover_target: hovered_target_ref,
                                     pointer_released,
                                     spring_delay: tree.spring_delay,
                                     middle_click_new_tab: tree.middle_click_new_tab,
@@ -680,14 +677,10 @@ pub fn draw_sidebar(
                         );
 
                         if drag_active {
-                            let hovered = hovered_target_ref
-                                .map(|target| target == &favorite.path)
-                                .unwrap_or_else(|| {
-                                    pointer_pos
-                                        .map(|pointer| rect.contains(pointer))
-                                        .unwrap_or(false)
-                                });
+                            let hovered =
+                                pointer_pos.is_some_and(|pointer| rect.contains(pointer));
                             if hovered {
+                                crate::gui::dragdrop::note_drop_hover(ui.ctx(), &favorite.path);
                                 let painter = ui
                                     .ctx()
                                     .layer_painter(egui::LayerId::new(
