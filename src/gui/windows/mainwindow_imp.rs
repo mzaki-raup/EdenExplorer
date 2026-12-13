@@ -2681,6 +2681,13 @@ impl MainWindow {
         origin: PasteOrigin,
         kind: PasteKind,
     ) {
+        // Windows refuses to put a folder inside itself; robocopy does not.
+        // A tab, a favourite or a Folders-tree row can be the dragged folder
+        // or one inside it, and so can a pane showing it in a split view.
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| !is_same_or_inside(&target_dir, path))
+            .collect();
         if paths.is_empty() {
             return;
         }
@@ -4977,7 +4984,7 @@ impl MainWindow {
     pub fn handle_tabbar_action(
         &mut self,
         tabbar_action: Option<ItemViewerNavBarAction>,
-        drag_sources: Option<&[PathBuf]>,
+        drag_sources: Option<(SplitSide, &[PathBuf])>,
     ) {
         if let Some(command) = tabbar_action.as_ref().and_then(|t| t.toolbar_command) {
             use crate::core::toolbar::ToolbarItem;
@@ -5112,7 +5119,7 @@ impl MainWindow {
                 .and_then(|t| t.move_files_to_breadcrumb_dir.as_ref())
             {
                 if let Some(sources) = drag_sources {
-                    self.move_selected_paths_to_dir(sources, target_dir.clone());
+                    self.move_dragged_items(sources, target_dir.clone());
                 }
             }
             if tabbar_action
@@ -5211,7 +5218,7 @@ impl MainWindow {
     pub fn handle_tabs_action(
         &mut self,
         tabs_action: Option<TabsAction>,
-        drag_sources: Option<&[PathBuf]>,
+        drag_sources: Option<(SplitSide, &[PathBuf])>,
     ) {
         if let Some(action) = tabs_action {
             if let Some((from, to)) = action.reorder {
@@ -5566,7 +5573,7 @@ impl MainWindow {
             }
             if let Some(target_dir) = action.move_files_to_tab_dir.as_ref() {
                 if let Some(sources) = drag_sources {
-                    self.move_selected_paths_to_dir(sources, target_dir.clone());
+                    self.move_dragged_items(sources, target_dir.clone());
                 }
             }
         }
@@ -5658,64 +5665,33 @@ impl MainWindow {
         self.mark_tab_infos_dirty();
     }
 
-    fn move_selected_paths_to_dir(&mut self, sources: &[PathBuf], target_dir: PathBuf) {
-        if sources.is_empty() {
-            return;
-        }
-
-        unsafe {
-            let file_op: IFileOperation =
-                CoCreateInstance(&FileOperation, None, CLSCTX_ALL).unwrap();
-
-            file_op
-                .SetOperationFlags(FOF_SIMPLEPROGRESS | FOF_ALLOWUNDO | FOFX_SHOWELEVATIONPROMPT)
-                .ok();
-
-            let target_item: IShellItem = SHCreateItemFromParsingName(
-                &HSTRING::from(target_dir.to_string_lossy().to_string()),
-                None,
-            )
-            .unwrap();
-
-            for source in sources {
-                let source_item: IShellItem = SHCreateItemFromParsingName(
-                    &HSTRING::from(source.to_string_lossy().to_string()),
-                    None,
-                )
-                .unwrap();
-
-                file_op
-                    .MoveItem(&source_item, &target_item, None, None)
-                    .ok();
-            }
-
-            file_op.PerformOperations().ok();
-        }
-
-        self.notifications_state.record_finished(
-            crate::gui::windows::containers::notifications::FileOpKind::Move,
-            sources.len(),
-            path_display_label(&target_dir),
-            crate::gui::windows::containers::notifications::FileOpStatus::Completed,
-            self.settings_window
-                .current_settings
-                .auto_open_notification_panel,
+    /// An in-app drag released on a breadcrumb, a tab or a sidebar folder.
+    /// Handled like one released on a folder row - in the background, with
+    /// the app's conflict dialog and Undo - rather than by a Windows move
+    /// that held the window until the last byte had moved.
+    ///
+    /// `from` is the pane the items were dragged out of: the move refreshes
+    /// and deselects that pane, not the one a breadcrumb happens to belong to.
+    fn move_dragged_items(
+        &mut self,
+        (from, sources): (SplitSide, &[PathBuf]),
+        target_dir: PathBuf,
+    ) {
+        let focused = std::mem::replace(&mut self.focused_split, from);
+        handle_pending_actions(
+            Some(ItemViewerAction::MoveItems {
+                sources: sources.to_vec(),
+                target_dir,
+            }),
+            self,
         );
-
-        {
-            let side = self.focused_split;
-            let explorer_state = &mut self.active_tab_mut().view_mut(side).explorer_state;
-            explorer_state.selected_paths.clear();
-            explorer_state.selection_anchor = None;
-            explorer_state.selection_focus = None;
-        }
-        self.load_path();
+        self.focused_split = focused;
     }
 
     pub fn handle_sidebar_action(
         &mut self,
         sidebar_action: Option<SidebarAction>,
-        drag_sources: Option<&[PathBuf]>,
+        drag_sources: Option<(SplitSide, &[PathBuf])>,
     ) {
         if let Some(action) = sidebar_action {
             if action.folder_tree_toggled || action.places_toggled {
@@ -5804,7 +5780,7 @@ impl MainWindow {
             }
             if let Some(target_dir) = action.move_files_to_sidebar_dir.as_ref() {
                 if let Some(sources) = drag_sources {
-                    self.move_selected_paths_to_dir(sources, target_dir.clone());
+                    self.move_dragged_items(sources, target_dir.clone());
                 }
             }
             if action.open_network_browser {
@@ -6855,6 +6831,17 @@ pub(crate) fn same_drive(a: &Path, b: &Path) -> bool {
     a.components().next() == b.components().next()
 }
 
+/// Whether `path` is `folder` or somewhere inside it, ignoring case.
+pub(crate) fn is_same_or_inside(path: &Path, folder: &Path) -> bool {
+    let lower = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let (path, folder) = (lower(path), lower(folder));
+    !folder.is_empty() && path.starts_with(&folder)
+}
+
 /// Whether files can be dropped into `target`: not This PC, the Recycle Bin,
 /// Settings, a tag or search view, or the inside of an archive or database.
 pub(crate) fn can_take_dropped_files(target: &Path) -> bool {
@@ -7425,7 +7412,9 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                     .into_iter()
                     .filter(|s| s.parent() != Some(target_dir.as_path()))
                     .collect();
-                if sources.is_empty() {
+                // A tab or a sidebar entry can be Settings, This PC or a tag
+                // view - the checks above are about the pane the drag left.
+                if sources.is_empty() || !can_take_dropped_files(&target_dir) {
                     return;
                 }
 
@@ -8126,7 +8115,7 @@ mod same_folder_tests {
 
 #[cfg(test)]
 mod dropped_files_tests {
-    use super::{can_take_dropped_files, same_drive};
+    use super::{can_take_dropped_files, is_same_or_inside, same_drive};
     use crate::core::fs::{MY_PC_PATH, MY_RECYCLE_BIN_PATH, SETTINGS_PATH};
     use std::path::Path;
 
@@ -8146,5 +8135,15 @@ mod dropped_files_tests {
         assert!(!can_take_dropped_files(Path::new(MY_RECYCLE_BIN_PATH)));
         assert!(!can_take_dropped_files(Path::new(SETTINGS_PATH)));
         assert!(!can_take_dropped_files(&crate::core::fs::tag_view_path(7)));
+    }
+
+    #[test]
+    fn a_folder_never_goes_inside_itself() {
+        let folder = Path::new(r"D:\Work\Photos");
+        assert!(is_same_or_inside(Path::new(r"D:\Work\Photos"), folder));
+        assert!(is_same_or_inside(Path::new(r"d:\work\photos\2026\May"), folder));
+        assert!(!is_same_or_inside(Path::new(r"D:\Work"), folder));
+        assert!(!is_same_or_inside(Path::new(r"D:\Work\Photos 2"), folder));
+        assert!(!is_same_or_inside(Path::new(r"E:\Work\Photos"), folder));
     }
 }
