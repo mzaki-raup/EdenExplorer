@@ -3180,12 +3180,80 @@ PowerShell process) rather than the app's own code - if you're using the
   dragging out needs it), and giving the views a pointer position during the
   drag - egui receives no mouse moves while another program's drag is over
   the window, so the row under the pointer is not known to it.
+  **Built since** (see the entries on the app's own drop target further
+  down): the types named above are gone, and drops now do go where the
+  pointer is.
 - **A multi-file edit script failed on its fifth file after saving four -
   the lesson recorded above for doc edits, repeated on source files.** The
   script asserted each search string matched once and wrote each file as it
   went; a wrong guess at one function signature stopped it with four files
   changed and two not. Check every replacement in memory first, then write
   everything.
+
+- **Turning a flag on for a new case turns on everything that reads it - and
+  the first thing a live test showed was a band across the whole window.**
+  Making a drag from another program count as a drag (`drag_active`) was the
+  point: rows, breadcrumbs, tabs and the tree then highlight and take the
+  drop with the code they already had. It also switched on the in-app drag's
+  ghost label (`draw_object_drag_ghost`, drawn with an empty source list, so
+  it read "Multiple Items" in an 18 px band as wide as the pane, centred on
+  the pointer) and left the pane's hint saying "Move To This Folder" over
+  every pane, also when the drop would copy. None of that is visible in the
+  diff. **Before widening what a flag means, grep every reader of it and
+  decide each one** - and when a screenshot shows something unexplained,
+  measure its bounds first (two captures with the pointer in different places
+  showed the band followed the pointer, which named the ghost at once; four
+  earlier guesses from its colour had not).
+- **A drag from another program ends when that program says so - and if it
+  dies, nothing says so.** `DragLeave` and `Drop` are calls made by the
+  source's own drag loop. With the helper killed mid-drag the window went on
+  believing files were held over it: hint on screen, and the pointer position
+  re-injected every frame, so a click anywhere would have landed where the
+  drag was last seen. `give_up_if_abandoned` ends a drag that is still
+  claimed 700 ms after every mouse button is up, and the pointer stops being
+  pinned the moment no button is held. **State that only another process can
+  clear needs a way out that does not depend on that process.** The same
+  section of this file says it for a widget (a rename only its edit box can
+  end); a process is the same shape, with a crash instead of a scroll.
+- **Three things about the app's own OLE drop target that are easy to undo
+  by accident.** (1) `.with_drag_and_drop(false)` in `main.rs` is what lets
+  it register at all - a window has one drop target, and winit's comes
+  first; with it removed every drop silently goes back to "the focused
+  pane", with no error. (2) winit also stops calling `OleInitialize` then,
+  and both `RegisterDragDrop` and dragging *out* (`DoDragDrop`) need it, so
+  `WindowsDragDropBackend::new` calls it - verify drag-out after touching
+  either. (3) `Drop` reports `DROPEFFECT_COPY` to the source even when the
+  files are about to be moved: the app does the move itself, later, and a
+  source that is told "moved" is entitled to delete what it handed over
+  before that has happened.
+- **The program being dragged *from* is a poor witness of what the target
+  decided.** The test helper (WinForms) logged its cursor feedback: over the
+  Settings tab it kept showing "Copy", and `DoDragDrop` returned "Copy" -
+  while the app's `DragOver` had returned no-drop every time and Windows
+  called `DragLeave`, not `Drop`, on release. A "Move" in the same log, which
+  looked like the app answering wrongly for a cross-drive drag, came from
+  another program's window the pointer crossed on the way (logging the
+  pointer position with each change showed it at x=1322, sixty pixels outside
+  the app). **Judge a refusal on the target's side** - which of its handlers
+  was called, and whether a file changed - and log *where* an event happened
+  before deciding who caused it.
+- **A live test ran against the previous build, because copying the new exe
+  over a test copy that had not finished exiting failed and the script went
+  on.** `Stop-Process` returns before the process is gone; one second later
+  the file was still locked, `Copy-Item` wrote an error, and the old exe was
+  started again - with two test copies then running. The results looked like
+  a new bug in the final build (a drag that took 700 ms to answer and never
+  completed; not reproduced in ten later drags, cause unknown) and cost an
+  hour. `$p.WaitForExit(5000)` after stopping, `-ErrorAction Stop` on the
+  copy, and comparing `Get-FileHash` of the test copy with the build before
+  starting it. The stale run did pay for itself once: it is what showed the
+  abandoned-drag problem above.
+- **A check placed inside the loop that writes the files is still a partial
+  save.** The script for this change's documents did every replacement in
+  memory first, as the entry above asks - and then tested the last file for
+  stray characters *while writing*, after four files were already on disk.
+  The re-run then failed on the first file, whose text had changed. Every
+  check before the first write, with nothing but the writes after it.
 
 ## Build & release workflow
 

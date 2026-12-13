@@ -62,7 +62,13 @@ pub enum ItemViewerAction {
     OpenInSplitView(PathBuf),
     Context(ItemViewerContextAction),
     StartEdit(PathBuf),
-    FilesDropped(Vec<PathBuf>),
+    /// Files dragged in from another program and released over `target_dir`:
+    /// a folder row, a breadcrumb, a tab, a sidebar folder, or the folder a
+    /// pane is showing.
+    FilesDropped {
+        sources: Vec<PathBuf>,
+        target_dir: PathBuf,
+    },
     ReplaceSelection(PathBuf),
     /// Space: open (or close) Quick Look on the selection.
     ToggleQuickLook,

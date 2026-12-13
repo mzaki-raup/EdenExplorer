@@ -49,10 +49,8 @@ pub fn draw_gallery_view(
     is_cut_mode: bool,
     icon_cache: &IconCache,
     palette: &ThemePalette,
-    external_drag_to_internal_hover: &mut bool,
     drag_active: bool,
     native_drag_active: bool,
-    drag_hover_target: Option<PathBuf>,
     hovered_drop_target_out: &mut Option<PathBuf>,
     hovered_drop_target_rect_out: &mut Option<egui::Rect>,
     tags_state: &mut TagsState,
@@ -163,19 +161,11 @@ pub fn draw_gallery_view(
     }
 
     let modifiers = ui.ctx().input(|i| i.modifiers);
-    let drag_hover_active = ui.ctx().input(|i| {
-        drag_active
-            || native_drag_active
-            || i.raw.hovered_files.iter().any(|file| file.path.is_some())
-    });
-    let external_file_hover = ui
-        .ctx()
-        .input(|i| i.raw.hovered_files.iter().any(|file| file.path.is_some()));
+    let drag_hover_active = drag_active || native_drag_active;
     let pointer_pos = ui
         .ctx()
         .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
     let pointer_released = ui.ctx().input(|i| i.pointer.primary_released());
-    let hovered_target_ref = drag_hover_target.as_ref();
     let thumb_size = gallery_state.thumbnail_size.pixel_size();
     let tile_width = thumb_size + gallery_state.thumbnail_padding * 2.0 + 26.0;
     let tile_height = thumb_size + gallery_state.thumbnail_padding * 2.0 + LABEL_HEIGHT;
@@ -394,12 +384,7 @@ pub fn draw_gallery_view(
                         }
 
                         if drag_hover_active {
-                            if let Some(target) = hovered_target_ref {
-                                if &file.path == target && file.is_dir {
-                                    current_hovered_drop_target = Some(file.path.clone());
-                                    current_hovered_drop_target_rect = Some(response.rect);
-                                }
-                            } else if let Some(pointer) = pointer_pos {
+                            if let Some(pointer) = pointer_pos {
                                 if response.rect.contains(pointer) {
                                     match &best_hovered_tile {
                                         Some((best_top, _, _, _))
@@ -632,7 +617,6 @@ pub fn draw_gallery_view(
 
     *hovered_drop_target_out = current_hovered_drop_target;
     *hovered_drop_target_rect_out = current_hovered_drop_target_rect;
-    *external_drag_to_internal_hover = native_drag_active || external_file_hover;
 
     if !modal_input_blocked
         && is_focused

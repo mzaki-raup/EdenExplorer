@@ -52,9 +52,9 @@ pub const BLOCKING_MODAL_MEMORY_ID: &str = "blocking_modal_open";
 pub fn draw_external_to_internal_drag_overlay(
     ui: &mut egui::Ui,
     i18n: &I18n,
-    external_drag_to_internal_hover: bool,
+    would_take_drop: bool,
 ) {
-    if external_drag_to_internal_hover {
+    if would_take_drop {
         let rect = ui.max_rect();
 
         ui.painter().rect_filled(
@@ -66,7 +66,7 @@ pub fn draw_external_to_internal_drag_overlay(
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            i18n.tr("move_to_this_folder"),
+            i18n.tr("drop_into_this_folder"),
             egui::TextStyle::Heading.resolve(ui.style()),
             ui.visuals().text_color(),
         );

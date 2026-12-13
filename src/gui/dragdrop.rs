@@ -1,34 +1,42 @@
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default)]
-pub struct DropTargetRegion {
-    pub target: Option<PathBuf>,
-    pub rect: Option<egui::Rect>,
+/// Where the pointer of a drag from another program is. The window gets no
+/// mouse messages while such a drag is over it, so the drop target reports
+/// the position and each frame is told about it as if the mouse had moved.
+pub enum InboundPointer {
+    At(egui::Pos2),
+    Left,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct DropTargets {
-    pub item_target: DropTargetRegion,
-    pub tab_target: DropTargetRegion,
-    pub breadcrumb_target: DropTargetRegion,
-}
-
-#[derive(Clone, Debug)]
-pub enum NativeDropCommand {
-    ImportFiles(Vec<PathBuf>),
-    MoveFiles {
-        sources: Vec<PathBuf>,
-        target_dir: PathBuf,
-    },
+/// What releasing an inbound drag right now would do; it decides the cursor.
+pub enum DropAnswer {
+    Folder(PathBuf),
+    Refused,
 }
 
 pub trait DragDropBackend {
     fn begin_file_drag(&self, paths: &[PathBuf]) -> bool;
     fn is_drag_active(&self) -> bool;
     fn is_inbound_drag_active(&self) -> bool;
-    fn hovered_drop_target(&self) -> Option<PathBuf>;
     fn set_scale_factor(&self, scale_factor: f32);
-    fn update_drop_targets(&self, targets: DropTargets);
-    fn poll_command(&self) -> Option<NativeDropCommand>;
+    fn inbound_pointer(&self) -> Option<InboundPointer>;
+    fn set_drop_answer(&self, answer: DropAnswer);
+    /// The files released over the window since the last call.
+    fn take_drop(&self) -> Option<Vec<PathBuf>>;
+}
+
+fn drop_hover_id() -> egui::Id {
+    egui::Id::new("inbound_drop_hover")
+}
+
+/// Called by whatever is under the pointer during a drag - a folder row, a
+/// breadcrumb, a tab, a sidebar folder, a pane - to say which folder a drop
+/// there belongs to. The window reads it back once everything is drawn.
+pub fn note_drop_hover(ctx: &egui::Context, folder: &Path) {
+    ctx.data_mut(|data| data.insert_temp(drop_hover_id(), folder.to_path_buf()));
+}
+
+pub fn take_drop_hover(ctx: &egui::Context) -> Option<PathBuf> {
+    ctx.data_mut(|data| data.remove_temp(drop_hover_id()))
 }

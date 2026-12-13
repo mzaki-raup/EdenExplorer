@@ -70,11 +70,9 @@ pub fn draw_item_viewer(
     file_size_text_cache: &mut HashMap<PathBuf, (u64, String)>,
     folder_size_text_cache: &mut HashMap<PathBuf, (u64, bool, String)>,
     drive_size_text_cache: &mut HashMap<PathBuf, (u64, u64, String)>,
-    external_drag_to_internal_hover: &mut bool,
     tabbar_action: &mut Option<ItemViewerNavBarAction>,
     drag_active: bool,
     native_drag_active: bool,
-    drag_hover_target: Option<PathBuf>,
     hovered_drop_target_out: &mut Option<PathBuf>,
     hovered_drop_target_rect_out: &mut Option<egui::Rect>,
     tags_state: &mut TagsState,
@@ -113,7 +111,11 @@ pub fn draw_item_viewer(
     let font_id = FontId::new(palette.text_size, FontFamily::Proportional);
     let mut hovered_drop_target: Option<PathBuf> = None;
     let mut hovered_drop_target_rect: Option<egui::Rect> = None;
-    draw_external_to_internal_drag_overlay(ui, i18n, *external_drag_to_internal_hover);
+    // Only the pane under the pointer says it would take the files.
+    let would_take_drop = native_drag_active
+        && ui.rect_contains_pointer(ui.max_rect())
+        && crate::gui::windows::mainwindow_imp::can_take_dropped_files(&current_dir);
+    draw_external_to_internal_drag_overlay(ui, i18n, would_take_drop);
 
     let layout = compute_layout(
         ui,
@@ -322,7 +324,8 @@ pub fn draw_item_viewer(
         }
     }
 
-    if drag_active {
+    // A drag from another program brings its own picture of what is dragged.
+    if drag_active && !native_drag_active {
         let unknown_label = &i18n.tr("unknown");
         let label = if drag_state.source_items.len() == 1 {
             drag_state
@@ -438,10 +441,8 @@ pub fn draw_item_viewer(
             is_cut_mode,
             icon_cache,
             palette,
-            external_drag_to_internal_hover,
             drag_active,
             native_drag_active,
-            drag_hover_target,
             hovered_drop_target_out,
             hovered_drop_target_rect_out,
             tags_state,
@@ -524,19 +525,11 @@ pub fn draw_item_viewer(
         let mut current_hovered_drop_target: Option<PathBuf> = None;
         let mut current_hovered_drop_target_rect: Option<egui::Rect> = None;
         let mut best_hovered_row: Option<(f32, bool, PathBuf, egui::Rect)> = None;
-        let drag_hover_active = ui.ctx().input(|i| {
-            drag_active
-                || native_drag_active
-                || i.raw.hovered_files.iter().any(|file| file.path.is_some())
-        });
-        let external_file_hover = ui
-            .ctx()
-            .input(|i| i.raw.hovered_files.iter().any(|file| file.path.is_some()));
+        let drag_hover_active = drag_active || native_drag_active;
         let pointer_pos = ui
             .ctx()
             .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
         let pointer_released = ui.ctx().input(|i| i.pointer.primary_released());
-        let hovered_target_ref = drag_hover_target.as_ref();
 
         if !visible_items_empty {
             let modifiers = ui.ctx().input(|i| i.modifiers);
@@ -932,12 +925,7 @@ pub fn draw_item_viewer(
                             );
 
                             if drag_hover_active {
-                                if let Some(target) = hovered_target_ref {
-                                    if &file.path == target && file.is_dir {
-                                        current_hovered_drop_target = Some(file.path.clone());
-                                        current_hovered_drop_target_rect = Some(row_resp.rect);
-                                    }
-                                } else if let Some(pointer) = pointer_pos {
+                                if let Some(pointer) = pointer_pos {
                                     if row_resp.rect.contains(pointer) {
                                         let is_dir = file.is_dir;
                                         let row_top = row_resp.rect.top();
@@ -1209,7 +1197,6 @@ pub fn draw_item_viewer(
                 }
 
                 // --- Drag and Drop Detection ---
-                *external_drag_to_internal_hover = native_drag_active || external_file_hover;
                 // Fill remaining space so empty area is interactable
                 if drag_state.active && pointer_released {
                     // `contains_pointer`, not `hovered`: egui reports the

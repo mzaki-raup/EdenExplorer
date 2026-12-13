@@ -6,7 +6,7 @@ use crate::core::indexer::{
 };
 use crate::core::launch::take_forwarded_paths;
 use crate::core::utils::tabs::update_tab_infos_cache;
-use crate::gui::dragdrop::{DragDropBackend, DropTargets};
+use crate::gui::dragdrop::{DragDropBackend, DropAnswer, InboundPointer, take_drop_hover};
 use crate::gui::i18n::I18n;
 use crate::gui::icons::IconCache;
 use crate::gui::theme::{
@@ -26,6 +26,7 @@ use crate::gui::windows::containers::tabs::{TAB_HEIGHT, draw_tabs, tab_row_count
 use crate::gui::windows::containers::tags::draw_tag_picker_popup;
 use crate::gui::windows::containers::topbar::draw_topbar;
 use crate::gui::windows::mainwindow_imp::{
+    can_take_dropped_files,
     DisplayModeFallback, apply_directory_settings_to_view, directory_settings_snapshot_for_view,
     handle_pending_actions, 
 };
@@ -61,7 +62,6 @@ pub struct MainWindow {
     pub(crate) theme_customizer: ThemeCustomizer,
     pub(crate) settings_window: SettingsWindow,
     pub(crate) about_window: AboutWindow,
-    pub(crate) external_drag_to_internal_hover: bool,
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) hwnd: Option<HWND>,
     pub(crate) last_window_size: Option<(f32, f32)>,
@@ -532,7 +532,6 @@ impl Default for MainWindow {
             theme_customizer: Default::default(),
             settings_window: Default::default(),
             about_window: Default::default(),
-            external_drag_to_internal_hover: false, // Whether external drag is hovering over the item viewer
             shutdown: Arc::new(AtomicBool::new(false)),
 
             hwnd: None,
@@ -625,6 +624,17 @@ impl MainWindow {
 }
 
 impl eframe::App for MainWindow {
+    /// While another program's drag is over the window, Windows sends it no
+    /// mouse messages, so egui would go on believing the pointer is wherever
+    /// it last saw it. The drop target knows where it really is.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        match self.dragdrop.as_ref().and_then(|backend| backend.inbound_pointer()) {
+            Some(InboundPointer::At(pos)) => raw_input.events.push(egui::Event::PointerMoved(pos)),
+            Some(InboundPointer::Left) => raw_input.events.push(egui::Event::PointerGone),
+            None => {}
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // While the terminal has focus, its keys are taken before any
         // shortcut or the file list can react to them.
@@ -788,15 +798,20 @@ impl eframe::App for MainWindow {
 
         // Main layout: sidebar + tabs column
         let mut pending_action: Option<ItemViewerAction> = None;
-        let mut drop_targets = DropTargets::default();
         let dragdrop = self.dragdrop.as_deref();
+        // Files another program's drag has just released over the window.
+        // This frame is drawn as if that drag were still on, with the pointer
+        // where they were released (`raw_input_hook`), so whatever is under
+        // it says where they go; they are handed on once it has.
+        let native_drop = dragdrop.and_then(|backend| backend.take_drop());
         let native_drag_active = dragdrop
             .map(|backend| backend.is_drag_active())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || native_drop.is_some();
         let native_inbound_drag_active = dragdrop
             .map(|backend| backend.is_inbound_drag_active())
-            .unwrap_or(false);
-        let drag_hover_target = dragdrop.and_then(|backend| backend.hovered_drop_target());
+            .unwrap_or(false)
+            || native_drop.is_some();
         let drag_active = self
             .active_tab()
             .views()
@@ -1099,7 +1114,6 @@ impl eframe::App for MainWindow {
                                                     &mut self.sidebar_state,
                                                     &palette,
                                                     drag_active,
-                                                    drag_hover_target.clone(),
                                                     &self.tags_state,
                                                     &mut self.saved_searches_state,
                                                     &self.recent_locations_state,
@@ -1258,7 +1272,6 @@ impl eframe::App for MainWindow {
                                                     self.hwnd,
                                                     scroll_to_id,
                                                     drag_active,
-                                                    drag_hover_target.clone(),
                                                     &icon_cache,
                                                     &mut self.dragging_tab_index,
                                                     &self.settings_window.current_settings.tab_groups,
@@ -1609,15 +1622,12 @@ impl eframe::App for MainWindow {
                                                                     &mut self.file_size_text_cache,
                                                                     &mut self.folder_size_text_cache,
                                                                     &mut self.drive_size_text_cache,
-                                                                    &mut self.external_drag_to_internal_hover,
                                                                     drag_active,
                                                                     native_inbound_drag_active,
-                                                                    drag_hover_target.clone(),
                                                                     &mut self.tags_state,
                                                                     &mut self.theme_customizer,
                                                                     &mut self.settings_window,
                                                                     &mut self.sidebar_state.favorites,
-                                                                    &mut drop_targets,
                                                                     pane_focused,
                                                                     true,
                                                                     self.saved_searches_state.items.len(),
@@ -1672,15 +1682,12 @@ impl eframe::App for MainWindow {
                                                 &mut self.file_size_text_cache,
                                                 &mut self.folder_size_text_cache,
                                                 &mut self.drive_size_text_cache,
-                                                &mut self.external_drag_to_internal_hover,
                                                 drag_active,
                                                 native_inbound_drag_active,
-                                                drag_hover_target.clone(),
                                                 &mut self.tags_state,
                                                 &mut self.theme_customizer,
                                                 &mut self.settings_window,
                                                 &mut self.sidebar_state.favorites,
-                                                &mut drop_targets,
                                                 true,
                                                 false,
                                                 self.saved_searches_state.items.len(),
@@ -1703,23 +1710,6 @@ impl eframe::App for MainWindow {
                 );
             });
         });
-
-        if let Some(backend) = self.dragdrop.as_ref() {
-            backend.update_drop_targets(drop_targets);
-        }
-
-        if pending_action.is_none() {
-            let dropped_paths: Vec<PathBuf> = ui.ctx().input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .filter_map(|file| file.path.clone())
-                    .collect()
-            });
-            if !dropped_paths.is_empty() {
-                pending_action = Some(ItemViewerAction::FilesDropped(dropped_paths));
-            }
-        }
 
         let primary_drag_active = self.tabs[self.active_tab].primary_view.drag_state.active;
         if pending_action.is_none() && primary_drag_active && !native_drag_active {
@@ -1910,27 +1900,6 @@ impl eframe::App for MainWindow {
 
         self.end_rename_that_left_the_screen(ui.ctx());
 
-        if pending_action.is_none() {
-            if let Some(command) = self
-                .dragdrop
-                .as_ref()
-                .and_then(|backend| backend.poll_command())
-            {
-                pending_action = Some(match command {
-                    crate::gui::dragdrop::NativeDropCommand::ImportFiles(paths) => {
-                        ItemViewerAction::FilesDropped(paths)
-                    }
-                    crate::gui::dragdrop::NativeDropCommand::MoveFiles {
-                        sources,
-                        target_dir,
-                    } => ItemViewerAction::MoveItems {
-                        sources,
-                        target_dir,
-                    },
-                });
-            }
-        }
-
         // Any `pending_action`/`secondary_pending_action` here was produced
         // by that pane's own widgets reacting to a real click/drag/keyboard
         // shortcut (built during that pane's own draw call) - by
@@ -1959,6 +1928,42 @@ impl eframe::App for MainWindow {
         if third_pending_action.is_some() {
             self.focused_split = SplitSide::Tertiary;
             handle_pending_actions(third_pending_action, self);
+        }
+
+        // A drag from another program: whatever was under its pointer this
+        // frame named a folder; with nothing under it (the sidebar's empty
+        // space, the title bar) the files go to the pane in use.
+        let drop_folder =
+            take_drop_hover(ui.ctx()).unwrap_or_else(|| self.current_nav().current.clone());
+        if let Some(backend) = self.dragdrop.as_ref()
+            && backend.is_inbound_drag_active()
+        {
+            backend.set_drop_answer(if can_take_dropped_files(&drop_folder) {
+                DropAnswer::Folder(drop_folder.clone())
+            } else {
+                DropAnswer::Refused
+            });
+        }
+        if let Some(sources) = native_drop {
+            // The pane showing that folder, or the row dropped on, is the one
+            // being worked in now.
+            let tab = self.active_tab();
+            let shows = |side: &SplitSide| {
+                let current = tab.view(*side).nav.current.as_path();
+                current == drop_folder || Some(current) == drop_folder.parent()
+            };
+            if !shows(&self.focused_split)
+                && let Some(side) = tab.sides().find(shows)
+            {
+                self.focused_split = side;
+            }
+            handle_pending_actions(
+                Some(ItemViewerAction::FilesDropped {
+                    sources,
+                    target_dir: drop_folder,
+                }),
+                self,
+            );
         }
         // If either call above just queued delayed post-command refreshes,
         // make sure a frame actually runs to check them later - the app may

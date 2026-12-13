@@ -761,13 +761,16 @@ impl MainWindow {
                     None => Some(ItemViewerAction::Context(ItemViewerContextAction::Paste)),
                 }
             }
-            ItemViewerAction::FilesDropped(paths) if here_remote => {
-                let local: Vec<PathBuf> = paths
+            ItemViewerAction::FilesDropped {
+                sources,
+                target_dir,
+            } if remote::is_remote(&target_dir) => {
+                let local: Vec<PathBuf> = sources
                     .into_iter()
                     .filter(|p| !remote::is_remote(p))
                     .collect();
                 if !local.is_empty() {
-                    self.upload_local(local, current);
+                    self.upload_local(local, target_dir);
                 }
                 None
             }

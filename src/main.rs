@@ -134,6 +134,10 @@ fn main() -> eframe::Result<()> {
             .with_icon(icon)
             .with_title_shown(false)
             .with_decorations(false)
+            // The app registers its own drop target (`gui::windows::dragdrop`),
+            // which knows where in the window a drop landed. A window can
+            // only have one, and winit's would take the place.
+            .with_drag_and_drop(false)
             .with_clamp_size_to_monitor_size(true),
         ..Default::default()
     };
