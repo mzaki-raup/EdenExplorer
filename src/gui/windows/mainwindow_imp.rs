@@ -15,7 +15,7 @@ use crate::gui::theme::{
 };
 use crate::gui::utils::{
     SortColumn, SortKey, clear_clipboard_files, get_clipboard_files, is_clipboard_cut,
-    set_clipboard_files, shell_delete_to_recycle_bin, show_copy_move_dialog, sort_files_by_keys,
+    set_clipboard_files, shell_delete_to_recycle_bin, sort_files_by_keys,
 };
 use crate::gui::windows::about::draw_about_window;
 use crate::gui::windows::containers::enums::{
@@ -6829,6 +6829,27 @@ pub fn calculate_folder_sizes_parallel(
     handles
 }
 
+/// Hands a file to whatever program Windows opens it with.
+pub(crate) fn open_with_default_program(path: &Path) {
+    let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+
+    unsafe {
+        let result = ShellExecuteW(
+            None,
+            PCWSTR::null(),
+            PCWSTR(wide_path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+
+        // Anything up to 32 is an error code, not a handle.
+        if result.0 as usize <= 32 {
+            eprintln!("Failed to open file: {}", path.display());
+        }
+    }
+}
+
 pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer: &mut MainWindow) {
     // Remote locations (SFTP, FTP, WebDAV, S3) handle their own.
     let pending_action = pending_action.and_then(|action| explorer.handle_remote_action(action));
@@ -6912,27 +6933,17 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                     explorer.open_from_archive(path);
                 }
             }
-            // Double-clicking a .db/.sqlite shows its tables instead of
-            // handing it to whatever program owns the extension. The file's
-            // own header is checked too, so a `.db` that is really something
-            // else still opens normally.
+            // Double-clicking a .db/.sqlite shows its tables, and a zip/7z/tar
+            // opens like a folder (Settings > Behavior), instead of going to
+            // whatever program owns the extension. Only the name is known
+            // here. Whether it is a file - and for a database whether its
+            // header says so, so a `.db` that is really something else still
+            // opens normally - is asked on another thread.
             ItemViewerAction::OpenWithDefault(paths)
-                if paths.len() == 1
-                    && explorer.settings_window.current_settings.ui_prefs.browse_databases
-                    && crate::core::sqlite::is_browsable_database(&paths[0]) =>
+                if paths.len() == 1 && explorer.may_open_like_a_folder(&paths[0]) =>
             {
                 let path = paths.into_iter().next().unwrap_or_default();
-                handle_pending_actions(Some(ItemViewerAction::Open(path)), explorer);
-            }
-            // Double-clicking a zip/7z/tar opens it like a folder
-            // (Settings > Behavior > Open Archives Like Folders).
-            ItemViewerAction::OpenWithDefault(paths)
-                if paths.len() == 1
-                    && explorer.settings_window.current_settings.ui_prefs.browse_archives
-                    && crate::core::archive_view::is_browsable_archive(&paths[0]) =>
-            {
-                let path = paths.into_iter().next().unwrap_or_default();
-                handle_pending_actions(Some(ItemViewerAction::Open(path)), explorer);
+                explorer.begin_open_check(path);
             }
             ItemViewerAction::Sort {
                 column,
@@ -7280,26 +7291,7 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
             }
             ItemViewerAction::OpenWithDefault(paths) => {
                 for path in paths {
-                    let path_str = path.to_string_lossy().to_string();
-                    let wide_path: Vec<u16> = OsStr::new(&path_str)
-                        .encode_wide()
-                        .chain(std::iter::once(0))
-                        .collect();
-
-                    unsafe {
-                        let result = ShellExecuteW(
-                            None,
-                            PCWSTR::null(),
-                            PCWSTR(wide_path.as_ptr()),
-                            PCWSTR::null(),
-                            PCWSTR::null(),
-                            SW_SHOWNORMAL,
-                        );
-
-                        if result.0 <= std::ptr::null_mut() {
-                            eprintln!("Failed to open file: {}", path.display());
-                        }
-                    }
+                    open_with_default_program(&path);
                 }
             }
             ItemViewerAction::OpenInNewTab(path) => {
@@ -7355,24 +7347,37 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
                     view.explorer_state.selection_focus = Some(idx);
                 }
             }
-            ItemViewerAction::FilesDropped(dropped_files) => {
-                let valid_files: Vec<PathBuf> =
-                    dropped_files.into_iter().filter(|p| p.exists()).collect();
-
-                if valid_files.is_empty() {
+            // Files dragged in from another program. They take the same road
+            // as a paste: every question for the disk is asked on another
+            // thread (`begin_paste`), and a name already taken gets the app's
+            // own Replace/Skip/Rename. This used to check each file and then
+            // run the whole copy through `IFileOperation` right here, with
+            // the window waiting on it from the first check to the last byte.
+            ItemViewerAction::FilesDropped(dropped) => {
+                let nav = explorer.current_nav();
+                if nav.is_root() || nav.is_settings() || nav.is_tag_view() || nav.is_search_view() {
                     return;
                 }
-
-                explorer.dropped_files = valid_files.clone();
-
-                let current_path = explorer.current_nav().current.clone();
-
-                if let Err(e) = show_copy_move_dialog(valid_files, &current_path) {
-                    eprintln!("Failed to show copy/move dialog: {}", e);
+                let target_dir = nav.current.clone();
+                // What a plain drop means in Explorer: a move within a drive,
+                // a copy across drives. Dropped back into its own folder, an
+                // item has nowhere to go.
+                let (moved, copied): (Vec<PathBuf>, Vec<PathBuf>) = dropped
+                    .into_iter()
+                    .filter(|source| source.parent() != Some(target_dir.as_path()))
+                    .partition(|source| source.components().next() == target_dir.components().next());
+                for (sources, is_cut) in [(moved, true), (copied, false)] {
+                    explorer.begin_paste(
+                        sources,
+                        target_dir.clone(),
+                        is_cut,
+                        side,
+                        HashMap::new(),
+                        HashMap::new(),
+                        PasteOrigin::UserAction,
+                        PasteKind::Ask,
+                    );
                 }
-
-                // ✅ Defer refresh (important)
-                explorer.dropped_files_pending_ui_refresh = true;
             }
             // Handed to the same code the toolbar's Up button runs, so the
             // history entry and the "select the folder we came out of"

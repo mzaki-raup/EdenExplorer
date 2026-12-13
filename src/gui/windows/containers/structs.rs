@@ -127,6 +127,9 @@ pub struct TabView {
     /// A path typed into the address bar whose existence is being checked in
     /// the background (the check waits on a server that isn't answering).
     pub breadcrumb_path_check: Option<PathCheck>,
+    /// A file opened from this pane whose name says it might be an archive
+    /// or a database to look inside, while the disk is asked whether it is.
+    pub open_check: Option<OpenCheck>,
     /// Set while a load is waiting to hear whether a name in the path such
     /// as `backup.zip` or `app.db` is a file to look inside or a folder
     /// (asked in the background). The load is started again, with this
@@ -224,6 +227,16 @@ impl TabView {
         self.flat.as_ref() == Some(&self.nav.current)
     }
 
+    /// Since when this pane has been waiting to hear about a path it was
+    /// asked to go to - one typed into the address bar, or a file opened
+    /// that may turn out to be an archive or a database.
+    pub fn path_check_started(&self) -> Option<std::time::Instant> {
+        self.breadcrumb_path_check
+            .as_ref()
+            .map(|check| check.started)
+            .or(self.open_check.as_ref().map(|check| check.started))
+    }
+
     pub fn new(
         nav: Navigation,
         default_sort_column: crate::gui::utils::SortColumn,
@@ -237,6 +250,7 @@ impl TabView {
             breadcrumb_select_all_on_focus: false,
             breadcrumb_path_error: false,
             breadcrumb_path_check: None,
+            open_check: None,
             awaiting_path_kind: None,
             breadcrumb_path_error_animation_time: 0.0,
             sort_column: default_sort_column,
@@ -366,6 +380,18 @@ pub struct PathCheck {
     pub rx: crossbeam_channel::Receiver<bool>,
     /// When it was submitted: the view says it is loading once the answer
     /// has taken `LOADING_WORTH_SAYING`.
+    pub started: std::time::Instant,
+}
+
+pub struct OpenCheck {
+    /// The file that was opened.
+    pub target: PathBuf,
+    /// Where the pane was when it was opened. Showing the file's inside is a
+    /// navigation, and is no longer wanted once the pane is somewhere else.
+    pub from: PathBuf,
+    /// `true` when it is to be shown like a folder, `false` when it goes to
+    /// the program that owns it.
+    pub rx: crossbeam_channel::Receiver<bool>,
     pub started: std::time::Instant,
 }
 

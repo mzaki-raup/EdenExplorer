@@ -591,7 +591,7 @@ pub enum ShellUriResolution {
 ///
 /// This reuses `SHCreateItemFromParsingName` - already used elsewhere in
 /// this codebase for ordinary filesystem paths (`mainwindow_imp.rs`,
-/// `core/utils/dialogs.rs`, `core/utils/thumbnails.rs`) - since it parses a
+/// `core/utils/thumbnails.rs`) - since it parses a
 /// `shell:` moniker exactly the same way `SHParseDisplayName`/
 /// `IShellFolder::ParseDisplayName` do; no separate API is needed.
 pub fn resolve_shell_uri(input: &str) -> Option<ShellUriResolution> {

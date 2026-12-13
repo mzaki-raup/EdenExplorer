@@ -163,11 +163,11 @@ pub fn draw_tab_content(
             strip.cell(|ui| {
                 let content_rect = ui.max_rect();
 
-                // A path typed into the address bar that is still being
-                // looked for (a share whose server is slow to answer): say
-                // so here, rather than leave the folder being left on screen
-                // as if nothing had been asked.
-                let typed_path_wait = view.breadcrumb_path_check.as_ref().map(|check| check.started.elapsed());
+                // A path typed into the address bar, or a file that was
+                // opened, that is still being looked for (a share whose
+                // server is slow to answer): say so here, rather than leave
+                // the folder being left on screen as if nothing had been asked.
+                let typed_path_wait = view.path_check_started().map(|started| started.elapsed());
                 if let Some(waited) = typed_path_wait
                     && waited < LOADING_WORTH_SAYING
                 {
@@ -756,9 +756,10 @@ fn loading_status(view: &TabView, ctx: &egui::Context) -> Option<LoadingStatus> 
     )
     .then(|| view.columns_view_state.columns.iter().filter_map(|c| c.loading.as_ref()).map(|l| l.started).min())
     .flatten();
-    // A path typed into the address bar, still being looked for: the list
-    // on screen belongs to the folder being left, so there is no count.
-    let typed_path = view.breadcrumb_path_check.as_ref().map(|check| check.started);
+    // A path typed into the address bar or a file that was opened, still
+    // being looked for: the list on screen belongs to the folder being left,
+    // so there is no count.
+    let typed_path = view.path_check_started();
     let started = if typed_path.is_some() {
         typed_path
     } else if view.is_loading {

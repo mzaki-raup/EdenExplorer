@@ -137,12 +137,18 @@ fn has_database_extension(name: &str) -> bool {
 /// Whether opening this file should show its tables rather than hand it to
 /// whatever program owns the extension. Checks the header too, so a `.db`
 /// that turns out to be some other format is left alone.
+///
+/// Opens the file, so it is for background threads. All the UI thread can
+/// say without waiting is [`is_named_like_database`].
 pub fn is_browsable_database(path: &Path) -> bool {
+    is_named_like_database(path) && path.is_file() && looks_like_sqlite(path)
+}
+
+/// Whether the name alone says this could be a database to look inside.
+pub fn is_named_like_database(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(has_database_extension)
-        && path.is_file()
-        && looks_like_sqlite(path)
 }
 
 /// Splits a path that reaches into a database: `app.db` is the database

@@ -3105,6 +3105,49 @@ PowerShell process) rather than the app's own code - if you're using the
   backtraces. And `sed -i` under Git Bash rewrites a CRLF file as LF - never
   use it on this repository's sources.
 
+- **Asked to move one `exists()` off the UI thread, the check turned out to
+  be the smallest wait in its handler - the whole copy ran there.**
+  `FilesDropped` (files dragged in from another program) filtered its paths
+  with `exists()` and then called `show_copy_move_dialog`, which built a
+  shell item per source and ran `IFileOperation::PerformOperations` right in
+  the action handler: the window waited from the first check to the last
+  byte. Moving only the filter to a thread would have satisfied the request
+  as worded and fixed nothing. It was also the third "put these items in
+  that folder" path, after paste and the in-app drop, and the only one that
+  had never been moved onto `begin_paste` - one release after this file
+  wrote down that every such path goes through it. **When asked to take one
+  disk call off the UI thread, read to the end of the function it is in**,
+  and when a rule about a class of code exists, grep for the members of that
+  class that predate the rule (`grep -n "IFileOperation\|PerformOperations"`
+  finds what still copies by itself).
+- **A failure message that cannot print is not evidence that nothing
+  failed.** `ShellExecuteW` reports failure as a small number (up to 32)
+  returned in place of a handle; the check after it was `result.0 <=
+  null_mut()`, which no return value satisfies, so "Failed to open file" had
+  never been printed for anything. It only surfaced because a test needed
+  that line: a text file named `notes.db` has no program registered on this
+  machine, so "handed to its default program" and "nothing happened at all"
+  look identical on screen, and the debug copy's output stayed empty until
+  the comparison was fixed. **Before reading silence as success, check that
+  the failure branch can be reached at all** - and for a branch whose
+  outcome is invisible, find something it leaves behind (here, stderr of a
+  debug copy started with `Start-Process -RedirectStandardError`, which does
+  capture `eprintln!`).
+- **A drop from another program can be tested with a real OLE drag, and the
+  harness for it is small.** A second PowerShell process shows an
+  always-on-top WinForms window whose `MouseDown` calls `DoDragDrop` with a
+  file-drop list; the test process then presses on it and moves to the app
+  with `SendInput`. Three things it needed: `Start-Process -WindowStyle
+  Minimized` also minimizes the *first window the new process shows*, so the
+  helper sets `WindowState = 'Normal'` in `Shown`; the helper reports its own
+  `$PID`, which is the id to compare windows against; and **before any input,
+  `WindowFromPoint` at both the press point and the drop point must belong
+  to the expected process** - on one run another session's test program had
+  a window over the drop point, and that check is what stopped a scratch file
+  being dropped into it. Compare the cursor position after every step with
+  where it was just put, and cancel with Escape (which ends an OLE drag)
+  instead of releasing if they differ.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
