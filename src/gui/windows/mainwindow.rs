@@ -821,11 +821,11 @@ impl eframe::App for MainWindow {
         // that sees the release empties its own list, and a drop on a
         // breadcrumb, a tab or the sidebar is handled after the panes - so
         // reading it there found nothing, and those drops did nothing.
-        let drag_sources: Option<Vec<PathBuf>> = self
-            .active_tab()
-            .views()
-            .find(|view| !view.drag_state.source_items.is_empty())
-            .map(|view| view.drag_state.source_items.clone());
+        let drag_sources: Option<(SplitSide, Vec<PathBuf>)> = self.active_tab().sides().find_map(|side| {
+            let items = &self.active_tab().view(side).drag_state.source_items;
+            (!items.is_empty()).then(|| (side, items.clone()))
+        });
+        let drag = drag_sources.as_ref().map(|(side, items)| (*side, items.as_slice()));
         if let Some(backend) = dragdrop {
             backend.set_scale_factor(ui.ctx().pixels_per_point());
         }
@@ -1819,23 +1819,23 @@ impl eframe::App for MainWindow {
         self.save_folder_views_if_due(ui.ctx());
         self.handle_throttle_size_requests(ui.ctx());
         self.handle_topbar_action(topbar_action);
-        self.handle_sidebar_action(sidebar_action, drag_sources.as_deref());
-        self.handle_tabs_action(tabs_action, drag_sources.as_deref());
+        self.handle_sidebar_action(sidebar_action, drag);
+        self.handle_tabs_action(tabs_action, drag);
 
         // Route each view's breadcrumb actions with focus pinned to that view for the
         // duration of the call, since the shared handlers resolve via self.focused_split.
         let restore_focus = self.focused_split;
         if tabbar_action.is_some() {
             self.focused_split = SplitSide::Primary;
-            self.handle_tabbar_action(tabbar_action, drag_sources.as_deref());
+            self.handle_tabbar_action(tabbar_action, drag);
         }
         if secondary_tabbar_action.is_some() {
             self.focused_split = SplitSide::Secondary;
-            self.handle_tabbar_action(secondary_tabbar_action, drag_sources.as_deref());
+            self.handle_tabbar_action(secondary_tabbar_action, drag);
         }
         if third_tabbar_action.is_some() {
             self.focused_split = SplitSide::Tertiary;
-            self.handle_tabbar_action(third_tabbar_action, drag_sources.as_deref());
+            self.handle_tabbar_action(third_tabbar_action, drag);
         }
         self.focused_split = restore_focus;
 

@@ -4984,7 +4984,7 @@ impl MainWindow {
     pub fn handle_tabbar_action(
         &mut self,
         tabbar_action: Option<ItemViewerNavBarAction>,
-        drag_sources: Option<&[PathBuf]>,
+        drag_sources: Option<(SplitSide, &[PathBuf])>,
     ) {
         if let Some(command) = tabbar_action.as_ref().and_then(|t| t.toolbar_command) {
             use crate::core::toolbar::ToolbarItem;
@@ -5218,7 +5218,7 @@ impl MainWindow {
     pub fn handle_tabs_action(
         &mut self,
         tabs_action: Option<TabsAction>,
-        drag_sources: Option<&[PathBuf]>,
+        drag_sources: Option<(SplitSide, &[PathBuf])>,
     ) {
         if let Some(action) = tabs_action {
             if let Some((from, to)) = action.reorder {
@@ -5669,7 +5669,15 @@ impl MainWindow {
     /// Handled like one released on a folder row - in the background, with
     /// the app's conflict dialog and Undo - rather than by a Windows move
     /// that held the window until the last byte had moved.
-    fn move_dragged_items(&mut self, sources: &[PathBuf], target_dir: PathBuf) {
+    ///
+    /// `from` is the pane the items were dragged out of: the move refreshes
+    /// and deselects that pane, not the one a breadcrumb happens to belong to.
+    fn move_dragged_items(
+        &mut self,
+        (from, sources): (SplitSide, &[PathBuf]),
+        target_dir: PathBuf,
+    ) {
+        let focused = std::mem::replace(&mut self.focused_split, from);
         handle_pending_actions(
             Some(ItemViewerAction::MoveItems {
                 sources: sources.to_vec(),
@@ -5677,12 +5685,13 @@ impl MainWindow {
             }),
             self,
         );
+        self.focused_split = focused;
     }
 
     pub fn handle_sidebar_action(
         &mut self,
         sidebar_action: Option<SidebarAction>,
-        drag_sources: Option<&[PathBuf]>,
+        drag_sources: Option<(SplitSide, &[PathBuf])>,
     ) {
         if let Some(action) = sidebar_action {
             if action.folder_tree_toggled || action.places_toggled {
