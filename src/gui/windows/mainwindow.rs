@@ -817,6 +817,15 @@ impl eframe::App for MainWindow {
             .views()
             .any(|view| view.drag_state.active)
             || native_drag_active;
+        // What an in-app drag carries, read before the panes draw: the pane
+        // that sees the release empties its own list, and a drop on a
+        // breadcrumb, a tab or the sidebar is handled after the panes - so
+        // reading it there found nothing, and those drops did nothing.
+        let drag_sources: Option<Vec<PathBuf>> = self
+            .active_tab()
+            .views()
+            .find(|view| !view.drag_state.source_items.is_empty())
+            .map(|view| view.drag_state.source_items.clone());
         if let Some(backend) = dragdrop {
             backend.set_scale_factor(ui.ctx().pixels_per_point());
         }
@@ -1782,36 +1791,6 @@ impl eframe::App for MainWindow {
             pending_action = pane_0_pending;
         }
 
-        let primary_drag_sources = if self.tabs[self.active_tab]
-            .primary_view
-            .drag_state
-            .source_items
-            .is_empty()
-        {
-            None
-        } else {
-            Some(
-                self.tabs[self.active_tab]
-                    .primary_view
-                    .drag_state
-                    .source_items
-                    .clone(),
-            )
-        };
-        let drag_sources_of = |view: Option<&TabView>| {
-            view.filter(|v| !v.drag_state.source_items.is_empty())
-                .map(|v| v.drag_state.source_items.clone())
-        };
-        let secondary_drag_sources =
-            drag_sources_of(self.tabs[self.active_tab].split_view.as_ref());
-        let third_drag_sources = drag_sources_of(self.tabs[self.active_tab].third_view.as_ref());
-        // Whichever pane the drag started in - only one ever has sources.
-        let any_drag_sources = primary_drag_sources
-            .clone()
-            .or_else(|| secondary_drag_sources.clone())
-            .or_else(|| third_drag_sources.clone());
-        let tabs_drag_sources = any_drag_sources.clone();
-        let sidebar_drag_sources = any_drag_sources;
         let primary_move_target = tabbar_action
             .as_ref()
             .and_then(|a| a.move_files_to_breadcrumb_dir.as_ref())
@@ -1840,23 +1819,23 @@ impl eframe::App for MainWindow {
         self.save_folder_views_if_due(ui.ctx());
         self.handle_throttle_size_requests(ui.ctx());
         self.handle_topbar_action(topbar_action);
-        self.handle_sidebar_action(sidebar_action, sidebar_drag_sources.as_deref());
-        self.handle_tabs_action(tabs_action, tabs_drag_sources.as_deref());
+        self.handle_sidebar_action(sidebar_action, drag_sources.as_deref());
+        self.handle_tabs_action(tabs_action, drag_sources.as_deref());
 
         // Route each view's breadcrumb actions with focus pinned to that view for the
         // duration of the call, since the shared handlers resolve via self.focused_split.
         let restore_focus = self.focused_split;
         if tabbar_action.is_some() {
             self.focused_split = SplitSide::Primary;
-            self.handle_tabbar_action(tabbar_action, primary_drag_sources.as_deref());
+            self.handle_tabbar_action(tabbar_action, drag_sources.as_deref());
         }
         if secondary_tabbar_action.is_some() {
             self.focused_split = SplitSide::Secondary;
-            self.handle_tabbar_action(secondary_tabbar_action, secondary_drag_sources.as_deref());
+            self.handle_tabbar_action(secondary_tabbar_action, drag_sources.as_deref());
         }
         if third_tabbar_action.is_some() {
             self.focused_split = SplitSide::Tertiary;
-            self.handle_tabbar_action(third_tabbar_action, third_drag_sources.as_deref());
+            self.handle_tabbar_action(third_tabbar_action, drag_sources.as_deref());
         }
         self.focused_split = restore_focus;
 

@@ -3255,6 +3255,49 @@ PowerShell process) rather than the app's own code - if you're using the
   The re-run then failed on the first file, whose text had changed. Every
   check before the first write, with nothing but the writes after it.
 
+- **"Still runs a synchronous move" was read from the code, and the gesture
+  did nothing at all - the same mistake as the drop-target entry above, by
+  the same session, one change later.** Closing the previous change, the
+  report said in-app drops on breadcrumbs, tabs and sidebar folders "still
+  use a Windows move on the UI thread" and offered to fix it. The first live
+  drag onto a tab moved nothing. Since `66afc8d` (2026-09-11) the file
+  list's release branch clears `drag_state.source_items` - on *any* release,
+  because `pointer_released` is `primary_released()` with no position test -
+  and the panes draw before `MainWindow::ui` read those sources for the
+  breadcrumb, tab and sidebar handlers, so they always saw an empty list.
+  Fixed by reading the sources at the top of `ui()`, before anything draws.
+  Two rules: **(1) before describing a gesture, or offering to change it, do
+  it once** - writing that rule down did not stop it recurring the next
+  hour; **(2) state that one handler clears on an event cannot be read by
+  another handler later in the same frame** - snapshot it before the frame
+  draws anything, the way `drag_active` already was.
+- **A mouse-idle check is not enough before taking the foreground on the
+  owner's machine: their typing followed the focus.** The test helper waited
+  for 12 s of a still mouse, made the test window topmost and clicked it to
+  activate it. The owner was typing in their own editor, and "activi" landed
+  in the test copy's type-to-filter box - so a few of their keystrokes never
+  reached the program they were typing into. Warning signs that were there
+  first: `SetForegroundWindow` was refused (the editor was in front and
+  Windows would not hand focus over - itself evidence of recent input), and
+  the cursor had moved between two calls. Check `GetLastInputInfo` (any
+  input, keyboard included) rather than the cursor position, keep each
+  activated stretch to a few seconds, and when the owner is plainly using
+  the machine, stop and verify by other means instead of competing for it.
+- **The `INPUT` struct for `SendInput` is 40 bytes on x64, and two padding
+  fields "for safety" made it 48 - `SendInput` then returns 0 and nothing
+  moves.** Declared in C# as `{ uint type; MOUSEINPUT mi; }` with
+  `LayoutKind.Sequential` it is already right: the union's size is
+  `MOUSEINPUT`'s (32, with the `IntPtr` aligned to 8). The return value is
+  the only sign; print it on the first call of any new harness.
+- **A Windows path in a Python edit script's ordinary string becomes an
+  escape sequence.** A test path `r"d:\work\photos\2026\May"` was written
+  inside a plain triple-quoted Python literal, so `\202` turned into one
+  control character in the Rust source and `\W`/`\M` only survived because
+  Python leaves unknown escapes alone (with a `SyntaxWarning` - which was the
+  only hint). Write edit scripts' replacement text as raw strings
+  (`r'''...'''`), and compare the file's non-ASCII count with the committed
+  version before building.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
