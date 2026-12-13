@@ -3148,6 +3148,45 @@ PowerShell process) rather than the app's own code - if you're using the
   where it was just put, and cancel with Escape (which ends an OLE drag)
   instead of releasing if they differ.
 
+- **The app's own OLE drop target has never been registered, and a whole
+  behaviour was described to the owner from code that does not run.** After
+  the `FilesDropped` change, the report said "a drop onto a folder row always
+  moves, even from another drive" and asked whether to change it - read
+  straight from `gui/windows/dragdrop.rs`, whose `Drop` sends `MoveFiles`
+  for a folder under the pointer. The owner said yes, the rule was written
+  and compiled, and the first live drop onto a folder row landed in the
+  folder on screen instead: winit registers its own drop target when it
+  creates the window (`drag_and_drop` is on unless `ViewportBuilder::
+  with_drag_and_drop(false)` says otherwise, and `main.rs` does not), so
+  `WindowsDragDropBackend::new`'s `RegisterDragDrop` is refused as already
+  registered and its result is only kept as `None`. Every drop from another
+  program arrives through winit as `raw.dropped_files` -> `FilesDropped`,
+  with no position, and goes to the focused pane's folder. `WindowDropTarget`,
+  `MoveFiles`, `hit_test_target_at`, `is_inbound_drag_active` and the
+  `drag_hover_target` passed to the sidebar, tabs, address bar, folder tree
+  and views are all unreachable for an inbound drag; only `begin_file_drag`
+  (dragging out) is live. The tell was already in the previous test's
+  output and was written down as a curiosity: the helper's `DoDragDrop`
+  returned "Copy, Move" - the allowed effects handed back untouched, which
+  is what winit's `Drop` does and what this app's `Drop` (it always writes
+  one effect) cannot do. **Before describing what a gesture does - and
+  above all before asking the owner to decide about it - do the gesture
+  once**; a handler existing, compiling and being wired to an action says
+  nothing about whether the system ever calls it. For anything registered
+  with Windows (`RegisterDragDrop`, a hotkey, a window class), check the
+  registration's result rather than discarding it. Making drops go into the
+  folder under the pointer would mean turning winit's handler off, calling
+  `OleInitialize` ourselves (winit only does when its handler is on, and
+  dragging out needs it), and giving the views a pointer position during the
+  drag - egui receives no mouse moves while another program's drag is over
+  the window, so the row under the pointer is not known to it.
+- **A multi-file edit script failed on its fifth file after saving four -
+  the lesson recorded above for doc edits, repeated on source files.** The
+  script asserted each search string matched once and wrote each file as it
+  went; a wrong guess at one function signature stopped it with four files
+  changed and two not. Check every replacement in memory first, then write
+  everything.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
