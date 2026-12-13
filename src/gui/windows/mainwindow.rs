@@ -61,9 +61,7 @@ pub struct MainWindow {
     pub(crate) theme_customizer: ThemeCustomizer,
     pub(crate) settings_window: SettingsWindow,
     pub(crate) about_window: AboutWindow,
-    pub(crate) dropped_files: Vec<PathBuf>,
     pub(crate) external_drag_to_internal_hover: bool,
-    pub(crate) dropped_files_pending_ui_refresh: bool,
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) hwnd: Option<HWND>,
     pub(crate) last_window_size: Option<(f32, f32)>,
@@ -534,9 +532,7 @@ impl Default for MainWindow {
             theme_customizer: Default::default(),
             settings_window: Default::default(),
             about_window: Default::default(),
-            dropped_files: Vec::new(), // Files dropped from external drag and drop
             external_drag_to_internal_hover: false, // Whether external drag is hovering over the item viewer
-            dropped_files_pending_ui_refresh: false,
             shutdown: Arc::new(AtomicBool::new(false)),
 
             hwnd: None,
@@ -1983,6 +1979,7 @@ impl eframe::App for MainWindow {
         self.poll_pending_extracts();
         self.poll_remote_jobs();
         self.poll_archive_opens();
+        self.poll_open_checks();
         self.poll_pending_verifies();
         self.poll_pending_checksum();
         self.poll_update_events();
@@ -2010,12 +2007,6 @@ impl eframe::App for MainWindow {
 
         if tags_changed {
             self.persist_tags();
-        }
-
-        // ✅ Step 5: Apply Deferred Refresh (IMPORTANT)
-        if self.dropped_files_pending_ui_refresh {
-            self.load_path();
-            self.dropped_files_pending_ui_refresh = false;
         }
 
         // Window decorations are disabled, so paint a border around the

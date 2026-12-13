@@ -31,8 +31,16 @@ fn browsable_name(name: &str) -> bool {
 }
 
 /// A browsable archive file (for "double-click opens it like a folder").
+///
+/// Asks the disk, so it is for background threads. All the UI thread can
+/// say without waiting is [`is_named_like_archive`].
 pub fn is_browsable_archive(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(browsable_name) && path.is_file()
+    is_named_like_archive(path) && path.is_file()
+}
+
+/// Whether the name alone says this could be an archive to browse.
+pub fn is_named_like_archive(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(browsable_name)
 }
 
 /// Splits a path inside an archive into the archive file and the parts

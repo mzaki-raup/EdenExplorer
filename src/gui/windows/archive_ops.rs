@@ -5,8 +5,9 @@
 //! work itself is `core::extract` and `core::archive_view`.
 
 use crate::core::extract::{ExtractEvent, ExtractHandle, Target, start_extract};
-use crate::gui::windows::containers::enums::ExtractChoice;
+use crate::gui::windows::containers::enums::{ExtractChoice, ItemViewerAction};
 use crate::gui::windows::containers::notifications::{FileOpKind, FileOpStatus};
+use crate::gui::windows::containers::structs::{OpenCheck, TabState};
 use crate::gui::windows::mainwindow::MainWindow;
 use crossbeam_channel::Receiver;
 use std::collections::HashMap;
@@ -162,6 +163,80 @@ impl MainWindow {
         self.pending_archive_opens.push(rx);
     }
 
+    /// Whether opening `path` could mean showing what is inside it instead of
+    /// starting a program - going by its name and the two Behavior settings,
+    /// which is all that is known without asking the disk.
+    pub(crate) fn may_open_like_a_folder(&self, path: &Path) -> bool {
+        let prefs = &self.settings_window.current_settings.ui_prefs;
+        (prefs.browse_databases && crate::core::sqlite::is_named_like_database(path))
+            || (prefs.browse_archives && crate::core::archive_view::is_named_like_archive(path))
+    }
+
+    /// Asks on another thread whether a file named like a database or an
+    /// archive really is one: is it a file at all, and for a database, does
+    /// its header say so. Both read the disk, and the file can be on a share
+    /// whose server has stopped answering - asked right where the double
+    /// click was handled, that froze the window. `poll_open_checks` carries
+    /// on from the answer.
+    pub(crate) fn begin_open_check(&mut self, path: PathBuf) {
+        let prefs = &self.settings_window.current_settings.ui_prefs;
+        let (databases, archives) = (prefs.browse_databases, prefs.browse_archives);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let asked = path.clone();
+        std::thread::spawn(move || {
+            let inside = (databases && crate::core::sqlite::is_browsable_database(&asked))
+                || (archives && crate::core::archive_view::is_browsable_archive(&asked));
+            let _ = tx.send(inside);
+            crate::gui::windows::windowsoverrides::request_repaint();
+        });
+        let side = self.focused_split;
+        let view = self.active_tab_mut().view_mut(side);
+        view.open_check = Some(OpenCheck {
+            target: path,
+            from: view.nav.current.clone(),
+            rx,
+            started: std::time::Instant::now(),
+        });
+    }
+
+    /// Opens each file `begin_open_check` has heard back about: like a
+    /// folder, or with the program that owns it. Called once a frame.
+    pub(crate) fn poll_open_checks(&mut self) {
+        let panes = self.active_tab().pane_count();
+        for side in TabState::SIDES.into_iter().take(panes) {
+            let view = self.active_tab_mut().view_mut(side);
+            let Some(check) = &view.open_check else {
+                continue;
+            };
+            // Gone somewhere else while it was being asked: an answer that
+            // comes back later must neither pull the pane over there nor
+            // start a program the user has stopped waiting for.
+            if check.from != view.nav.current {
+                view.open_check = None;
+                continue;
+            }
+            let inside = match check.rx.try_recv() {
+                Ok(inside) => inside,
+                Err(crossbeam_channel::TryRecvError::Empty) => continue,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => false,
+            };
+            let Some(check) = view.open_check.take() else {
+                continue;
+            };
+            if inside {
+                let focused = self.focused_split;
+                self.focused_split = side;
+                crate::gui::windows::mainwindow_imp::handle_pending_actions(
+                    Some(ItemViewerAction::Open(check.target)),
+                    self,
+                );
+                self.focused_split = focused;
+            } else {
+                crate::gui::windows::mainwindow_imp::open_with_default_program(&check.target);
+            }
+        }
+    }
+
     pub(crate) fn poll_archive_opens(&mut self) {
         let mut opened = Vec::new();
         self.pending_archive_opens.retain(|rx| match rx.try_recv() {
@@ -175,7 +250,7 @@ impl MainWindow {
         for result in opened {
             match result {
                 Ok(file) => crate::gui::windows::mainwindow_imp::handle_pending_actions(
-                    Some(crate::gui::windows::containers::enums::ItemViewerAction::OpenWithDefault(vec![file])),
+                    Some(ItemViewerAction::OpenWithDefault(vec![file])),
                     self,
                 ),
                 Err(e) => {
