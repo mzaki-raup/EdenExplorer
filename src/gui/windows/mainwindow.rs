@@ -1911,13 +1911,19 @@ impl eframe::App for MainWindow {
 
         // A drag from another program: whatever was under its pointer this
         // frame named a folder; with nothing under it (the sidebar's empty
-        // space, the title bar) the files go to the pane in use.
+        // space, the title bar) the files go to the pane in use. Over a
+        // floating panel, menu or dialog nothing takes them: "the pane in
+        // use" would be a folder the user cannot see they are dropping on.
         let drop_folder =
             take_drop_hover(ui.ctx()).unwrap_or_else(|| self.current_nav().current.clone());
+        let over_floating = ui.ctx().pointer_hover_pos().is_some_and(|pos| {
+            crate::core::utils::widgets::covered_by_higher_layer(ui.ctx(), egui::LayerId::background(), pos)
+        });
+        let native_drop = native_drop.filter(|_| !over_floating);
         if let Some(backend) = self.dragdrop.as_ref()
             && backend.is_inbound_drag_active()
         {
-            backend.set_drop_answer(if can_take_dropped_files(&drop_folder) {
+            backend.set_drop_answer(if !over_floating && can_take_dropped_files(&drop_folder) {
                 DropAnswer::Folder(drop_folder.clone())
             } else {
                 DropAnswer::Refused
