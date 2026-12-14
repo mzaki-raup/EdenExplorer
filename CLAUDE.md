@@ -3405,6 +3405,20 @@ PowerShell process) rather than the app's own code - if you're using the
   context-menu step cannot be tested this way; never work around it by
   touching the elevated window.
 
+- **A column fitted on a view's first frame is fitted to whatever that
+  frame had, and a background lookup has not answered by then.** The tag
+  view's Modified dates wrapped onto two lines from the day the view moved
+  its size and date reads onto `fs::path_facts` (the freeze fix in
+  Conventions): the one-shot auto-fit still ran on the first frame, when
+  every Size and Modified cell was empty, so those columns were sized to
+  their headers. Adding padding to the measured widths changed nothing,
+  which is what gave it away - the column was not slightly too narrow, it
+  had been fitted to no content at all. When a "fit once" depends on data
+  that arrives later, gate the fit on the data being there (here: every
+  row's outer `Option` is `Some`), not on the first frame. Comparing the
+  installed build side by side, in a second isolated copy, settled at once
+  that the wrap predated the change being tested.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
