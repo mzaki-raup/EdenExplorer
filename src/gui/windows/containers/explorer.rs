@@ -901,10 +901,9 @@ fn tag_counts_signature(
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     group_id.hash(&mut hasher);
-    if let Some(group) = tags_state.groups.iter().find(|g| g.id == group_id) {
-        for path in &group.items {
-            path.hash(&mut hasher);
-        }
+    // What the view lists, so combining it with other groups counts too.
+    for path in tags_state.tag_view_items(group_id) {
+        path.hash(&mut hasher);
     }
     // A set has no order, so combine each member commutatively rather than
     // hashing the iteration order - which can differ between frames for the
@@ -954,11 +953,7 @@ fn count_tag_group(
         selected_size: 0,
     };
 
-    let Some(group) = tags_state.groups.iter().find(|g| g.id == group_id) else {
-        return counts;
-    };
-
-    for path in &group.items {
+    for path in &tags_state.tag_view_items(group_id) {
         let Ok(metadata) = std::fs::metadata(path) else {
             continue;
         };
@@ -1095,5 +1090,68 @@ mod tag_counts_tests {
         let one = tag_counts_signature(&tags, 1, &selection(&["a", "b", "c"]));
         let two = tag_counts_signature(&tags, 1, &selection(&["c", "a", "b"]));
         assert_eq!(one, two);
+    }
+
+    use crate::gui::windows::containers::structs::{TagCombine, TagMatch};
+
+    fn combined(others: &[u64], mode: TagMatch) -> TagsState {
+        let mut tags = state(vec![
+            group(1, &["a", "b", "c"]),
+            group(2, &["b", "c", "d"]),
+            group(3, &["c", "e"]),
+        ]);
+        tags.combine.insert(1, TagCombine { others: others.to_vec(), mode });
+        tags
+    }
+
+    fn items(tags: &TagsState, id: u64) -> Vec<String> {
+        tags.tag_view_items(id)
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn match_all_keeps_only_items_in_every_group() {
+        assert_eq!(items(&combined(&[2], TagMatch::All), 1), ["b", "c"]);
+        assert_eq!(items(&combined(&[2, 3], TagMatch::All), 1), ["c"]);
+    }
+
+    #[test]
+    fn match_any_joins_the_groups_listing_each_item_once() {
+        assert_eq!(
+            items(&combined(&[2, 3], TagMatch::Any), 1),
+            ["a", "b", "c", "d", "e"]
+        );
+    }
+
+    #[test]
+    fn a_view_with_nothing_combined_lists_its_own_group() {
+        assert_eq!(items(&combined(&[], TagMatch::All), 1), ["a", "b", "c"]);
+        // A combined group that was deleted since is ignored, as is the
+        // view's own group named among the others.
+        assert_eq!(items(&combined(&[9, 1], TagMatch::All), 1), ["a", "b", "c"]);
+        assert!(!combined(&[9], TagMatch::All).is_combined(1));
+        // Only the view it was set on is combined.
+        assert_eq!(items(&combined(&[3], TagMatch::All), 2), ["b", "c", "d"]);
+    }
+
+    #[test]
+    fn combining_changes_what_the_status_bar_counts() {
+        let selected = selection(&[]);
+        let alone = tag_counts_signature(&combined(&[], TagMatch::All), 1, &selected);
+        let all = tag_counts_signature(&combined(&[2], TagMatch::All), 1, &selected);
+        let any = tag_counts_signature(&combined(&[2], TagMatch::Any), 1, &selected);
+        assert_ne!(alone, all);
+        assert_ne!(alone, any);
+        assert_ne!(all, any);
+    }
+
+    #[test]
+    fn remove_tag_takes_an_item_out_of_a_group_that_holds_it() {
+        let tags = combined(&[2, 3], TagMatch::Any);
+        assert_eq!(tags.tag_view_owner(1, std::path::Path::new("b")), 1);
+        assert_eq!(tags.tag_view_owner(1, std::path::Path::new("d")), 2);
+        assert_eq!(tags.tag_view_owner(1, std::path::Path::new("e")), 3);
     }
 }

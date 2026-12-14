@@ -1512,6 +1512,24 @@ pub struct TagsState {
     pub delete_confirmation: Option<u64>,
     pub pending_action: Option<ItemViewerAction>,
     pub column_state: TagColumnState,
+    /// Keyed by the tag view's own group. Not saved: a combination is a
+    /// question asked of the tags, not part of them.
+    pub combine: HashMap<u64, TagCombine>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TagMatch {
+    #[default]
+    All,
+    Any,
+}
+
+/// Other tag groups a tag view is combined with, and whether an item must
+/// carry all of them or any one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagCombine {
+    pub others: Vec<u64>,
+    pub mode: TagMatch,
 }
 
 impl Default for TagsState {
@@ -1524,6 +1542,7 @@ impl Default for TagsState {
             delete_confirmation: None,
             pending_action: None,
             column_state: TagColumnState::default(),
+            combine: HashMap::new(),
         }
     }
 }
@@ -1826,7 +1845,70 @@ impl TagsState {
             delete_confirmation: None,
             pending_action: None,
             column_state: TagColumnState::default(),
+            combine: HashMap::new(),
         }
+    }
+
+    /// Groups the view of `group_id` is combined with that still exist,
+    /// and the mode - `None` when it shows only its own group.
+    fn combined_groups(&self, group_id: u64) -> Option<(Vec<&TagGroup>, TagMatch)> {
+        let combine = self.combine.get(&group_id)?;
+        let others: Vec<&TagGroup> = combine
+            .others
+            .iter()
+            .filter(|id| **id != group_id)
+            .filter_map(|id| self.groups.iter().find(|g| g.id == *id))
+            .collect();
+        (!others.is_empty()).then_some((others, combine.mode))
+    }
+
+    pub fn is_combined(&self, group_id: u64) -> bool {
+        self.combined_groups(group_id).is_some()
+    }
+
+    /// What the tag view of `group_id` lists: its own items, narrowed to
+    /// those also in every combined group (All), or joined with theirs
+    /// (Any). Its own items come first, each item once.
+    pub fn tag_view_items(&self, group_id: u64) -> Vec<PathBuf> {
+        let Some(base) = self.groups.iter().find(|g| g.id == group_id) else {
+            return Vec::new();
+        };
+        let Some((others, mode)) = self.combined_groups(group_id) else {
+            return base.items.clone();
+        };
+        match mode {
+            TagMatch::All => {
+                let sets: Vec<HashSet<&PathBuf>> =
+                    others.iter().map(|g| g.items.iter().collect()).collect();
+                base.items
+                    .iter()
+                    .filter(|p| sets.iter().all(|s| s.contains(p)))
+                    .cloned()
+                    .collect()
+            }
+            TagMatch::Any => {
+                let mut seen = HashSet::new();
+                base.items
+                    .iter()
+                    .chain(others.iter().flat_map(|g| g.items.iter()))
+                    .filter(|p| seen.insert(*p))
+                    .cloned()
+                    .collect()
+            }
+        }
+    }
+
+    /// The group "Remove Tag" takes `path` out of in the view of
+    /// `group_id`: that group when it holds the item, otherwise the first
+    /// combined group that does (an item listed by Match any).
+    pub fn tag_view_owner(&self, group_id: u64, path: &Path) -> u64 {
+        let holds = |g: &TagGroup| g.items.iter().any(|item| item == path);
+        if self.groups.iter().any(|g| g.id == group_id && holds(g)) {
+            return group_id;
+        }
+        self.combined_groups(group_id)
+            .and_then(|(others, _)| others.into_iter().find(|g| holds(g)).map(|g| g.id))
+            .unwrap_or(group_id)
     }
 
     pub fn to_snapshot(&self) -> TagsSnapshot {

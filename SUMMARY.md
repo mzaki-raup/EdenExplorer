@@ -120,7 +120,7 @@ The README's feature tables are the authoritative list. In outline:
 - Multi-language UI in six locales; settings export/import as JSON; portable mode keeping all data next to the executable
 
 ## Roadmap
-What is still open is in `ROADMAP.md`; the largest remaining items are folder compare and synchronized browsing, workspaces, multi-tag AND/OR filtering in the tag view, and metadata columns. Detailed delivery status lives in `CHECKLIST.md`; rationale in `PRD.md`.
+What is still open is in `ROADMAP.md`; the largest remaining items are folder compare and synchronized browsing, workspaces, and metadata columns. Detailed delivery status lives in `CHECKLIST.md`; rationale in `PRD.md`.
 
 ## Distribution
 Distributed as a standalone Windows executable (no install), published as a release on the

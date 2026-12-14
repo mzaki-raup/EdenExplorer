@@ -53,6 +53,7 @@
   <li><b>Tag-aware Explorer views</b> that visually identify tagged objects</li>
   <li><b>Favorites management</b> with drag-and-drop reorganization</li>
   <li><b>Multi-tagging</b> - an item can belong to several tag groups at once</li>
+  <li><b>Multi-tag filtering</b> - combine a tag's view with other tags: items carrying all of them, or any</li>
   <li><b>Reset Data</b> - clear Favorites, Custom Context Menu, Custom Themes, Send To, Tab Groups, or Tags individually</li>
 </ul>
 

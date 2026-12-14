@@ -183,7 +183,8 @@ the selection, including with the arrow keys.
 - **Favorites** — reorderable, with custom icons (1,500+ Phosphor glyphs or
   an image file), managed on their own Settings page.
 - **Tags, including multi-tagging** — colored tag groups, row tints, a Tags
-  column of chips, a dedicated tab per tag, and optional **portable tags**
+  column of chips, a dedicated tab per tag (combinable with other tags,
+  Match all or Match any), and optional **portable tags**
   stored with the files themselves (an NTFS stream, or a hidden sidecar on
   other drives).
 - **Recent locations** (20), custom folder colors.
@@ -360,7 +361,6 @@ that matter most:
   change, so CI can start denying warnings.
 
 ### 8.2 Organization & workflow
-- **Multi-tag AND/OR filtering** in the tag view.
 - **Workspaces** — extend tab groups to capture view mode, sort and sidebar
   state as well as folders and panes.
 - **Folder compare and synchronized browsing** across panes.
