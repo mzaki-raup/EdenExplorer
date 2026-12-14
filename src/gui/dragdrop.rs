@@ -15,6 +15,14 @@ pub enum DropAnswer {
     Refused,
 }
 
+/// Files another program's drag released over the window.
+pub struct InboundDrop {
+    pub sources: Vec<PathBuf>,
+    /// The program offered them to be copied only: moving would delete
+    /// something it never agreed to give up.
+    pub copy_only: bool,
+}
+
 pub trait DragDropBackend {
     fn begin_file_drag(&self, paths: &[PathBuf]) -> bool;
     fn is_drag_active(&self) -> bool;
@@ -23,7 +31,7 @@ pub trait DragDropBackend {
     fn inbound_pointer(&self) -> Option<InboundPointer>;
     fn set_drop_answer(&self, answer: DropAnswer);
     /// The files released over the window since the last call.
-    fn take_drop(&self) -> Option<Vec<PathBuf>>;
+    fn take_drop(&self) -> Option<InboundDrop>;
 }
 
 fn drop_hover_id() -> egui::Id {

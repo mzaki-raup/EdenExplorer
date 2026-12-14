@@ -1,4 +1,4 @@
-use crate::gui::dragdrop::{DragDropBackend, DropAnswer, InboundPointer};
+use crate::gui::dragdrop::{DragDropBackend, DropAnswer, InboundDrop, InboundPointer};
 use crate::gui::windows::mainwindow_imp::{create_data_object, same_drive};
 use crate::gui::windows::windowsoverrides::request_repaint;
 use eframe::egui;
@@ -47,7 +47,9 @@ struct DropShared {
     inbound_pos: RwLock<Option<egui::Pos2>>,
     pointer_left: AtomicBool,
     answer: RwLock<Option<DropAnswer>>,
-    dropped: Mutex<Option<Vec<PathBuf>>>,
+    /// The effects the other program allows, as it passed them in.
+    allowed: RwLock<DROPEFFECT>,
+    dropped: Mutex<Option<InboundDrop>>,
     buttons_up_since: Mutex<Option<Instant>>,
 }
 
@@ -65,6 +67,7 @@ impl DropShared {
             inbound_pos: RwLock::new(None),
             pointer_left: AtomicBool::new(false),
             answer: RwLock::new(None),
+            allowed: RwLock::new(DROPEFFECT_COPY | DROPEFFECT_MOVE),
             dropped: Mutex::new(None),
             buttons_up_since: Mutex::new(None),
         }
@@ -160,6 +163,19 @@ impl DropShared {
         }
     }
 
+    fn set_allowed(&self, allowed: DROPEFFECT) {
+        if let Ok(mut current) = self.allowed.write() {
+            *current = allowed;
+        }
+    }
+
+    fn copy_only(&self) -> bool {
+        self.allowed
+            .read()
+            .map(|allowed| allowed.0 & DROPEFFECT_MOVE.0 == 0)
+            .unwrap_or(false)
+    }
+
     /// The cursor for the drag: a move when everything carried is on the
     /// target's own drive, otherwise the copy it will be. Until a frame has
     /// said where a drop would go it is shown as a copy.
@@ -170,9 +186,9 @@ impl DropShared {
         if sources.is_empty() {
             return DROPEFFECT_NONE;
         }
-        match answer.as_ref() {
+        let wanted = match answer.as_ref() {
             None => DROPEFFECT_COPY,
-            Some(DropAnswer::Refused) => DROPEFFECT_NONE,
+            Some(DropAnswer::Refused) => return DROPEFFECT_NONE,
             Some(DropAnswer::Folder(target)) => {
                 if sources.iter().all(|source| same_drive(source, target)) {
                     DROPEFFECT_MOVE
@@ -180,8 +196,21 @@ impl DropShared {
                     DROPEFFECT_COPY
                 }
             }
-        }
+        };
+        let allowed = self.allowed.read().map(|a| *a).unwrap_or(DROPEFFECT_COPY);
+        pick_effect(wanted, allowed)
     }
+}
+
+/// Windows keeps only what the source allows of the effect a target
+/// answers, so asking a copy-only program (a browser, a mail client) for a
+/// move would refuse the drop outright. Whichever of the two it does allow
+/// is what the drop becomes.
+fn pick_effect(wanted: DROPEFFECT, allowed: DROPEFFECT) -> DROPEFFECT {
+    [wanted, DROPEFFECT_COPY, DROPEFFECT_MOVE]
+        .into_iter()
+        .find(|effect| allowed.0 & effect.0 != 0)
+        .unwrap_or(DROPEFFECT_NONE)
 }
 
 #[implement(IDropSource)]
@@ -242,6 +271,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
     ) -> Result<()> {
         let mut effect = DROPEFFECT_NONE;
         if let Some(shared) = active_shared() {
+            shared.set_allowed(unsafe { *pdweffect });
             shared.set_inbound_sources(read_paths_from_data_object(pdataobj).unwrap_or_default());
             shared.set_answer(None);
             if shared.carries_files() {
@@ -266,6 +296,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
     ) -> Result<()> {
         let mut effect = DROPEFFECT_NONE;
         if let Some(shared) = active_shared() {
+            shared.set_allowed(unsafe { *pdweffect });
             if shared.carries_files() {
                 shared.set_inbound_pos(client_pos(*pt));
             }
@@ -296,13 +327,20 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         // Always a copy as far as the other program is told, also when the
         // files are about to be moved: the move is this app's own to finish,
         // and a source that hears "moved" may delete what it handed over.
+        let allowed = unsafe { *pdweffect };
         unsafe {
-            *pdweffect = DROPEFFECT_COPY;
+            *pdweffect = if allowed.0 & DROPEFFECT_COPY.0 != 0 {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
         }
         request_repaint();
         let Some(shared) = active_shared() else {
             return Ok(());
         };
+        shared.set_allowed(allowed);
+        let copy_only = shared.copy_only();
         let sources = read_paths_from_data_object(pdataobj);
         shared.set_drag_active(false);
         shared.set_inbound_drag_active(false);
@@ -312,7 +350,7 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
         let sources = sources?;
         shared.set_inbound_pos(client_pos(*pt));
         if let Ok(mut dropped) = shared.dropped.lock() {
-            *dropped = Some(sources);
+            *dropped = Some(InboundDrop { sources, copy_only });
         }
         Ok(())
     }
@@ -477,9 +515,24 @@ impl DragDropBackend for WindowsDragDropBackend {
         self.shared.set_answer(Some(answer));
     }
 
-    fn take_drop(&self) -> Option<Vec<PathBuf>> {
+    fn take_drop(&self) -> Option<InboundDrop> {
         let dropped = self.shared.dropped.lock().ok()?.take()?;
         self.shared.set_inbound_pos(None);
         Some(dropped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_only_source_is_answered_with_a_copy() {
+        let both = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        assert_eq!(pick_effect(DROPEFFECT_MOVE, both), DROPEFFECT_MOVE);
+        assert_eq!(pick_effect(DROPEFFECT_COPY, both), DROPEFFECT_COPY);
+        assert_eq!(pick_effect(DROPEFFECT_MOVE, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(pick_effect(DROPEFFECT_COPY, DROPEFFECT_MOVE), DROPEFFECT_MOVE);
+        assert_eq!(pick_effect(DROPEFFECT_MOVE, DROPEFFECT_NONE), DROPEFFECT_NONE);
     }
 }

@@ -7357,17 +7357,19 @@ pub fn handle_pending_actions(pending_action: Option<ItemViewerAction>, explorer
             ItemViewerAction::FilesDropped {
                 sources,
                 target_dir,
+                copy_only,
             } => {
                 if !can_take_dropped_files(&target_dir) {
                     return;
                 }
                 // What a plain drop means in Explorer: a move within a drive,
-                // a copy across drives. Dropped back into its own folder, an
+                // a copy across drives - unless the program they came from
+                // only offered a copy. Dropped back into its own folder, an
                 // item has nowhere to go.
                 let (moved, copied): (Vec<PathBuf>, Vec<PathBuf>) = sources
                     .into_iter()
                     .filter(|source| source.parent() != Some(target_dir.as_path()))
-                    .partition(|source| same_drive(source, &target_dir));
+                    .partition(|source| !copy_only && same_drive(source, &target_dir));
                 for (sources, is_cut) in [(moved, true), (copied, false)] {
                     explorer.begin_paste(
                         sources,

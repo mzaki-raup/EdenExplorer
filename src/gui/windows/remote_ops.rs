@@ -764,6 +764,7 @@ impl MainWindow {
             ItemViewerAction::FilesDropped {
                 sources,
                 target_dir,
+                ..
             } if remote::is_remote(&target_dir) => {
                 let local: Vec<PathBuf> = sources
                     .into_iter()

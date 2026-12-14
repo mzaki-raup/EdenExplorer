@@ -3322,6 +3322,32 @@ PowerShell process) rather than the app's own code - if you're using the
   `SW_SHOWNOACTIVATE` still ended up as the foreground window - check the
   foreground owner after launching, not only before driving input.
 
+- **The drop target's answer is cut down to what the source allows, so
+  ignoring `*pdweffect` on the way in refuses drops without a trace.** The
+  app's `IDropTarget` answered every drag with the effect it wanted (a move
+  within a drive) and never read the allowed effects the source passes in
+  the same `pdweffect` pointer. Windows intersects the two: a source that
+  allows copy only - a WinForms test helper, typically a browser or mail
+  client too - got no effect at all for a same-drive drop, so no cursor, no
+  `Drop`, nothing copied, and no error anywhere. Found only because the
+  first test helper in the previous session happened to allow `Copy` alone;
+  every earlier drop-target test had used a helper allowing both, and the
+  bug shipped in v1.24.0. Read `*pdweffect` before writing it in
+  `DragEnter`, `DragOver` and `Drop`, answer with an effect it contains, and
+  carry "copy only" through to the operation, or the app would move a file
+  the source never agreed to give up. **Test a drop target with each
+  allowed-effects combination a real source might pass, not just the one
+  the harness defaults to.**
+- **A completed file operation opens the notifications panel by itself,
+  which turns the next drop test near the window's top right into an
+  over-the-panel test.** A control drop that worked in one run was refused
+  in the next for exactly this reason; a screenshot showed the panel. Close
+  it, or drop lower in the pane, before a run that follows an operation.
+- **Arguments containing a space do not survive
+  `Start-Process -ArgumentList` unquoted**: `'-Effects', 'Copy, Move'` reached
+  the helper split in two, and the drag silently did nothing. Pass such
+  values as numbers (`DragDropEffects` 3) or quote them inside the string.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
