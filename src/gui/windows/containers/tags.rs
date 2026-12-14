@@ -11,7 +11,7 @@ use crate::gui::utils::{
 use crate::gui::windows::containers::enums::{ItemViewerAction, ItemViewerContextAction};
 use crate::gui::windows::containers::sidebar::draw_sidebar_item;
 use crate::gui::windows::containers::structs::{
-    TagColumn, TagColumnFitRequest, TagColumnState, TagsState,
+    TagColumn, TagColumnFitRequest, TagColumnState, TagMatch, TagsState,
 };
 use crate::gui::windows::settings::{
     master_detail_column_size, no_selection_hint, reorder_buttons, setting_label, setting_row,
@@ -722,6 +722,78 @@ fn draw_tag_header_context_menu(
     }
 }
 
+/// The strip above a tag view that combines it with other tag groups:
+/// one toggle per other group, then Match all / Match any once one is on.
+/// Drawn only when there is another group to combine with.
+fn draw_tag_combine_bar(
+    ui: &mut egui::Ui,
+    i18n: &I18n,
+    palette: &ThemePalette,
+    tags_state: &mut TagsState,
+    group_id: u64,
+) {
+    let others: Vec<(u64, String, egui::Color32)> = tags_state
+        .groups
+        .iter()
+        .filter(|g| g.id != group_id)
+        .map(|g| (g.id, g.name.clone(), g.color))
+        .collect();
+    if others.is_empty() {
+        return;
+    }
+    let combine = tags_state.combine.entry(group_id).or_default();
+    // A group deleted since it was picked would otherwise keep the mode
+    // buttons showing with nothing on.
+    combine.others.retain(|id| others.iter().any(|(o, _, _)| o == id));
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(i18n.tr("tag_combine_with"))
+                    .size(palette.text_size)
+                    .color(palette.text_header_section),
+            )
+            .selectable(false),
+        );
+        for (id, name, color) in &others {
+            let on = combine.others.contains(id);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(egui_phosphor::fill::TAG)
+                            .family(egui::FontFamily::Name("phosphor_fill".into()))
+                            .size(palette.text_size)
+                            .color(*color),
+                    )
+                    .selectable(false),
+                );
+                if eden_toggle_button(ui, palette, on, name).clicked() {
+                    if on {
+                        combine.others.retain(|o| o != id);
+                    } else {
+                        combine.others.push(*id);
+                    }
+                }
+            });
+        }
+        if !combine.others.is_empty() {
+            ui.separator();
+            for (mode, key) in [
+                (TagMatch::All, "tag_combine_all"),
+                (TagMatch::Any, "tag_combine_any"),
+            ] {
+                if eden_toggle_button(ui, palette, combine.mode == mode, &i18n.tr(key)).clicked() {
+                    combine.mode = mode;
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+}
+
 /// Renders the virtual "tagged items" list for one tag group: every file/
 /// folder tagged with it, shown as its own table (name, type, location,
 /// size, modified) rather than a real filesystem directory listing.
@@ -740,22 +812,29 @@ pub fn draw_tag_view(
 ) -> Option<ItemViewerAction> {
     let mut action = None;
 
-    let Some(group) = tags_state.groups.iter().find(|g| g.id == group_id) else {
+    if !tags_state.groups.iter().any(|g| g.id == group_id) {
         ui.centered_and_justified(|ui| {
             ui.label(i18n.tr("tag_empty_state"));
         });
         return None;
-    };
+    }
 
-    if group.items.is_empty() {
+    draw_tag_combine_bar(ui, i18n, palette, tags_state, group_id);
+
+    let items = tags_state.tag_view_items(group_id);
+    if items.is_empty() {
+        let key = if tags_state.is_combined(group_id) {
+            "tag_combine_no_match"
+        } else {
+            "tag_empty_group"
+        };
         ui.centered_and_justified(|ui| {
-            ui.label(i18n.tr("tag_empty_group"));
+            ui.label(i18n.tr(key));
         });
         return None;
     }
 
-    let rows: Vec<TagViewRow> = group
-        .items
+    let rows: Vec<TagViewRow> = items
         .iter()
         .map(|path| {
             let name = path
@@ -988,6 +1067,7 @@ pub fn draw_tag_view(
                     }
 
                     let is_tagged = tags_state.is_tagged(&item.path);
+                    let owner = tags_state.tag_view_owner(group_id, &item.path);
                     Popup::context_menu(&resp)
                         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                         .show(|ui| {
@@ -1015,7 +1095,7 @@ pub fn draw_tag_view(
                                 &mut action,
                                 palette,
                                 is_tagged,
-                                Some(group_id),
+                                Some(owner),
                             );
                         });
                 });

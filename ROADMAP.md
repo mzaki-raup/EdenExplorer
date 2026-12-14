@@ -89,7 +89,7 @@ Items marked [x] have been implemented (see the README's feature tables and chan
 - [ ] **Search results**: sort by relevance and path, and "search within results" (S)
 - [ ] **File comments / notes** (Finder, Directory Opus) (S)
 - [x] **Portable tags**: carry tags to another PC via sidecar files or NTFS alternate data streams (S)
-- [ ] **Multi-tag AND/OR filtering** in the tag view: show items carrying all, or any, of several tags (S)
+- [x] **Multi-tag AND/OR filtering** in the tag view: show items carrying all, or any, of several tags (S)
 
 ## 5. Integration and Power Users
 

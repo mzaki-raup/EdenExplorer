@@ -3389,6 +3389,22 @@ PowerShell process) rather than the app's own code - if you're using the
   wheel does nothing, restart the copy rather than scroll (a fresh start
   shows the sidebar from the top).
 
+- **Injected input is dropped while an elevated window is in front, and
+  nothing reports it.** With the owner's Windows Terminal (which starts as
+  administrator) in the foreground, `mouse_event`/`SetCursorPos` did not
+  move the cursor or click anything, `GetLastInputInfo` did not even see
+  them, and `SetForegroundWindow` - with or without `AttachThreadInput` -
+  was refused; a click on the test copy neither selected a row nor
+  activated the window. That is UIPI: a medium-integrity process may not
+  inject input while a higher-integrity window has the foreground. The tell
+  is the cursor not being where it was just put. **Posted messages are not
+  blocked** (they go to the test window's own queue, same integrity), so
+  `PostMessage` move-off-by-one, move, down, up back-to-back - the
+  `click.ps1` technique - drove the whole test without touching the
+  terminal. Right-click menus still need the real cursor (see above), so a
+  context-menu step cannot be tested this way; never work around it by
+  touching the elevated window.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
