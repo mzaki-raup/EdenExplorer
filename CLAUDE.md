@@ -3348,6 +3348,47 @@ PowerShell process) rather than the app's own code - if you're using the
   the helper split in two, and the drag silently did nothing. Pass such
   values as numbers (`DragDropEffects` 3) or quote them inside the string.
 
+- **The sidebar's Favorites section sits below the Folders tree by
+  default, so in a test profile whose tree has expanded down to a scratch
+  folder it is hundreds of rows down and looks missing.** A favourite added
+  in a test copy was believed lost after a restart (stopping a copy by
+  process id has lost unsaved state before, see above) - it had been saved
+  all along, and the star was filled when its folder was opened. Collapse
+  the Folders section in the test profile (its header is a click) before
+  concluding a sidebar section is gone. The same applies to Shared Network,
+  where saved remote locations are listed.
+- **A fresh test profile's Favorites are the owner's real Desktop,
+  Documents, Downloads and Pictures**, and a scratch favourite added below
+  them is one 22-px row from Pictures. A drop aimed at a scratch favourite
+  is one row's error away from writing into a real folder: aim at the
+  middle of the row, keep the harness's cursor check tight (it cancels with
+  Escape if the pointer is not where it was put), and prefer the
+  favourite with the most clearance.
+- **A drag that glides along a folder row springs that folder open before
+  it is released**, because the glide alone can rest on the row longer than
+  the 0.8 s spring delay. The drop then lands in the right folder for the
+  wrong reason (and the pane navigates into it). To test a row as a drop
+  target, approach it from below in a few quick steps and rest briefly.
+- **Screen scaling can be tested without a second monitor and without
+  touching the owner's display settings**: egui's own Ctrl+= zoom (the app
+  does not turn it off) changes `pixels_per_point`, which is exactly what
+  the drop target divides the pointer by. Zoom the test copy to 150% and
+  the conversion is exercised; only Windows' own per-monitor DPI handling
+  of the drag is not.
+- **A remote location can be tested with no credential at all**: WebDAV
+  with an empty user name sends no `Authorization`, and a WebDAV server
+  that serves a scratch folder fits in about a hundred lines of Python's
+  standard library (`PROPFIND` depth 0/1, `GET`, `PUT`, `MKCOL`, `DELETE`,
+  `MOVE`), with no download. Seed the test copy's `ui_prefs.json` with
+  `remote_connections` and log each request, so an upload - or its
+  absence - is visible on the server side.
+- **`mouse_event` wheel input stopped reaching the test window once it was
+  no longer in front**, while clicks went on working; a test window also
+  moved by itself once (to (400,200)) between two steps, cause unknown.
+  Re-place the window before each coordinate-based step, and when the
+  wheel does nothing, restart the copy rather than scroll (a fresh start
+  shows the sidebar from the top).
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
