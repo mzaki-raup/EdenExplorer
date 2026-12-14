@@ -582,6 +582,8 @@ struct TagViewRow {
     location: String,
     size: Option<u64>,
     modified: Option<String>,
+    /// Whether the background lookup of size and dates has answered yet.
+    known: bool,
 }
 
 fn measure_text_width(ui: &mut egui::Ui, text: &str, font_id: &FontId) -> f32 {
@@ -639,6 +641,9 @@ fn compute_tag_column_widths(
         );
     }
 
+    // A cell's text starts a few points in from the column's edge, so a
+    // column exactly as wide as its text cuts the text short.
+    const CELL_SLACK: f32 = 12.0;
     for column in [
         TagColumn::Name,
         TagColumn::Type,
@@ -646,7 +651,8 @@ fn compute_tag_column_widths(
         TagColumn::Size,
         TagColumn::Modified,
     ] {
-        widths[column.index()] = widths[column.index()].max(tag_column_min_width(column));
+        widths[column.index()] =
+            (widths[column.index()] + CELL_SLACK).max(tag_column_min_width(column));
     }
 
     widths
@@ -848,7 +854,9 @@ pub fn draw_tag_view(
             // Looked up in the background: these rows are rebuilt every
             // frame, and a tagged item can live on a share that is slow or
             // gone.
-            let metadata = crate::core::fs::path_facts(path).flatten();
+            let facts = crate::core::fs::path_facts(path);
+            let known = facts.is_some();
+            let metadata = facts.flatten();
             let is_dir = metadata.as_ref().is_some_and(|m| m.is_dir);
             let type_name = if is_dir {
                 "Folder".to_string()
@@ -874,6 +882,7 @@ pub fn draw_tag_view(
                 location,
                 size,
                 modified,
+                known,
             }
         })
         .collect();
@@ -889,7 +898,11 @@ pub fn draw_tag_view(
     // Auto-fit on the very first render of this (freshly opened) group's
     // table, same "fit once, then leave the user's manual resizes alone"
     // behavior as the regular folder/recycle-bin table.
-    if fit_request.is_none() && !column_state.auto_fit_checked {
+    // Sizes and dates arrive from a background lookup, so on the first
+    // frames those columns are empty; fitting then sizes them to their
+    // headers. Wait until every row has its answer (a failed read counts).
+    let all_known = rows.iter().all(|row| row.known);
+    if fit_request.is_none() && !column_state.auto_fit_checked && all_known {
         column_state.auto_fit_checked = true;
         let sizes_are_default = TagColumnState::default().order == column_state.order
             && [
@@ -1002,7 +1015,12 @@ pub fn draw_tag_view(
                     let item = &rows[row.index()];
 
                     for column in &order {
-                        row.col(|ui| match column {
+                        row.col(|ui| {
+                        // One line per row, cut with "..." when a column is
+                        // too narrow, as in Details - a wrapped second line
+                        // falls outside the fixed row height.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        match column {
                             TagColumn::Name => {
                                 ui.horizontal(|ui| {
                                     if let Some(icon) = icon_cache.get(&item.path, item.is_dir) {
@@ -1054,6 +1072,7 @@ pub fn draw_tag_view(
                                     .selectable(false),
                                 );
                             }
+                        }
                         });
                     }
 
