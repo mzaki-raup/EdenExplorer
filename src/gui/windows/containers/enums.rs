@@ -68,6 +68,7 @@ pub enum ItemViewerAction {
     FilesDropped {
         sources: Vec<PathBuf>,
         target_dir: PathBuf,
+        copy_only: bool,
     },
     ReplaceSelection(PathBuf),
     /// Space: open (or close) Quick Look on the selection.

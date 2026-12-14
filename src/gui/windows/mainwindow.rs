@@ -6,7 +6,9 @@ use crate::core::indexer::{
 };
 use crate::core::launch::take_forwarded_paths;
 use crate::core::utils::tabs::update_tab_infos_cache;
-use crate::gui::dragdrop::{DragDropBackend, DropAnswer, InboundPointer, take_drop_hover};
+use crate::gui::dragdrop::{
+    DragDropBackend, DropAnswer, InboundDrop, InboundPointer, take_drop_hover,
+};
 use crate::gui::i18n::I18n;
 use crate::gui::icons::IconCache;
 use crate::gui::theme::{
@@ -1929,7 +1931,7 @@ impl eframe::App for MainWindow {
                 DropAnswer::Refused
             });
         }
-        if let Some(sources) = native_drop {
+        if let Some(InboundDrop { sources, copy_only }) = native_drop {
             // The pane showing that folder, or the row dropped on, is the one
             // being worked in now.
             let tab = self.active_tab();
@@ -1946,6 +1948,7 @@ impl eframe::App for MainWindow {
                 Some(ItemViewerAction::FilesDropped {
                     sources,
                     target_dir: drop_folder,
+                    copy_only,
                 }),
                 self,
             );
