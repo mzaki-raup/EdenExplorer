@@ -320,6 +320,15 @@ pub fn drive_usage_bar(ui: &mut Ui, total: u64, free: u64, height: f32, palette:
     );
 }
 
+/// Whether something floating above `layer` - the notifications panel, a
+/// toast, a menu - is what the pointer is actually over at `pos`. Drop
+/// targets test the pointer against their own rect, which a panel drawn on
+/// top does not change, so without this a drop released over the panel lands
+/// on whatever is underneath it.
+pub fn covered_by_higher_layer(ctx: &egui::Context, layer: LayerId, pos: Pos2) -> bool {
+    ctx.layer_id_at(pos).is_some_and(|top| top != layer && top.order > layer.order)
+}
+
 pub fn draw_object_drag_ghost(
     ui: &Ui,
     palette: &ThemePalette,

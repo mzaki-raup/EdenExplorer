@@ -158,8 +158,14 @@ pub fn draw_tabs(
                         }
 
                         if drag_active && tab.id != active_id {
-                            let hovered =
-                                pointer_pos.is_some_and(|pointer| rect.contains(pointer));
+                            let hovered = pointer_pos.is_some_and(|pointer| {
+                                rect.contains(pointer)
+                                    && !crate::core::utils::widgets::covered_by_higher_layer(
+                                        ui.ctx(),
+                                        ui.layer_id(),
+                                        pointer,
+                                    )
+                            });
 
                             if hovered {
                                 crate::gui::dragdrop::note_drop_hover(ui.ctx(), &tab.full_path);

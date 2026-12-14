@@ -609,6 +609,7 @@ pub fn draw_item_viewer(
                     .ctx()
                     .data(|d| d.get_temp(table_scroll_offset_id))
                     .unwrap_or(0.0);
+                let list_layer = ui.layer_id();
                 let mut table = TableBuilder::new(ui)
                     .vscroll(true)
                     .max_scroll_height(available_height)
@@ -926,7 +927,13 @@ pub fn draw_item_viewer(
 
                             if drag_hover_active {
                                 if let Some(pointer) = pointer_pos {
-                                    if row_resp.rect.contains(pointer) {
+                                    if row_resp.rect.contains(pointer)
+                                        && !crate::core::utils::widgets::covered_by_higher_layer(
+                                            &ctx,
+                                            list_layer,
+                                            pointer,
+                                        )
+                                    {
                                         let is_dir = file.is_dir;
                                         let row_top = row_resp.rect.top();
                                         let row_rect = {

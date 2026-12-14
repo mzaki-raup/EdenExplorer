@@ -1819,7 +1819,10 @@ fn handle_breadcrumb_drag(
         Some(&crumb.path)
     };
 
-    let hovered = pointer_pos.is_some_and(|pointer| resp.rect.contains(pointer));
+    let hovered = pointer_pos.is_some_and(|pointer| {
+        resp.rect.contains(pointer)
+            && !crate::core::utils::widgets::covered_by_higher_layer(ui.ctx(), ui.layer_id(), pointer)
+    });
 
     if !hovered {
         return;
