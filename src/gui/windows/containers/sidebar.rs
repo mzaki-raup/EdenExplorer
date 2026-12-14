@@ -677,8 +677,14 @@ pub fn draw_sidebar(
                         );
 
                         if drag_active {
-                            let hovered =
-                                pointer_pos.is_some_and(|pointer| rect.contains(pointer));
+                            let hovered = pointer_pos.is_some_and(|pointer| {
+                                rect.contains(pointer)
+                                    && !crate::core::utils::widgets::covered_by_higher_layer(
+                                        ui.ctx(),
+                                        ui.layer_id(),
+                                        pointer,
+                                    )
+                            });
                             if hovered {
                                 crate::gui::dragdrop::note_drop_hover(ui.ctx(), &favorite.path);
                                 let painter = ui

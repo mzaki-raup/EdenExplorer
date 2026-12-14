@@ -68,6 +68,7 @@ pub fn draw_tab_content(
 ) -> (Option<ItemViewerNavBarAction>, Option<ItemViewerAction>) {
     let viewport_width = ui.available_width();
     let pane_rect = ui.max_rect();
+    let pane_layer = ui.layer_id();
     let is_drive_view = view.nav.is_root();
     let is_recycle_bin_view = view.nav.is_recycle_bin();
     let is_settings_view = view.nav.current.to_string_lossy() == SETTINGS_PATH;
@@ -357,8 +358,10 @@ pub fn draw_tab_content(
             // For a drag from another program: the folder a drop on this
             // pane belongs to. A row in the Recycle Bin is not somewhere to
             // put files, so there it is the view itself, which takes none.
-            let pointer_in_pane =
-                spring_ctx.pointer_hover_pos().is_some_and(|pointer| pane_rect.contains(pointer));
+            let pointer_in_pane = spring_ctx.pointer_hover_pos().is_some_and(|pointer| {
+                pane_rect.contains(pointer)
+                    && !crate::core::utils::widgets::covered_by_higher_layer(&spring_ctx, pane_layer, pointer)
+            });
             if native_drag_active && pointer_in_pane {
                 let under_pointer = hovered_drop_target
                     .clone()

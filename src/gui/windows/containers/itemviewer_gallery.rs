@@ -385,7 +385,13 @@ pub fn draw_gallery_view(
 
                         if drag_hover_active {
                             if let Some(pointer) = pointer_pos {
-                                if response.rect.contains(pointer) {
+                                if response.rect.contains(pointer)
+                                    && !crate::core::utils::widgets::covered_by_higher_layer(
+                                        ui.ctx(),
+                                        ui.layer_id(),
+                                        pointer,
+                                    )
+                                {
                                     match &best_hovered_tile {
                                         Some((best_top, _, _, _))
                                             if *best_top >= response.rect.top() => {}

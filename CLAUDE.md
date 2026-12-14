@@ -3298,6 +3298,30 @@ PowerShell process) rather than the app's own code - if you're using the
   (`r'''...'''`), and compare the file's non-ASCII count with the committed
   version before building.
 
+- **`rect.contains(pointer)` is not "the pointer is over this widget" - it
+  knows nothing about what is drawn on top.** Six drop targets (breadcrumb,
+  Details rows, Gallery tiles, tabs, sidebar favourites, the pane's
+  other-program drop) hit-tested that way, so a release over the open
+  notifications panel - an `egui::Area` at `Order::Foreground` - was taken
+  by whatever sat underneath it. egui's own `contains_pointer` /
+  `ui.rect_contains_pointer` do check layers (the Folders tree used the
+  latter and was never affected); where a target must use a raw rect (the
+  pointer position is injected for a drag from another program), gate it
+  with `widgets::covered_by_higher_layer`. Two details: it compares
+  `Order`, not layer identity, because a panel's own layer may not be a
+  registered area and `layer_id_at` would then never equal it; and inside
+  a `TableBuilder` body `ui` is mutably borrowed, so read `ui.layer_id()`
+  before the table is built. Verifying it needed a control run: the same
+  drag with the panel closed has to move the file, or "nothing happened"
+  proves nothing.
+- **`GetLastInputInfo` counts the harness's own `SendInput` clicks**, so an
+  idle check made a few seconds after the harness clicked reads "user
+  active" and refuses. Wait out your own input (or remember when you sent
+  it) rather than lowering the threshold. Also: a copy started with
+  `Start-Process -WindowStyle Minimized` and restored with
+  `SW_SHOWNOACTIVATE` still ended up as the foreground window - check the
+  foreground owner after launching, not only before driving input.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not
