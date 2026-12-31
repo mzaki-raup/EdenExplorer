@@ -3419,6 +3419,25 @@ PowerShell process) rather than the app's own code - if you're using the
   installed build side by side, in a second isolated copy, settled at once
   that the wrap predated the change being tested.
 
+- **"Its filesystem is not one we can read" was treated as "it is a foreign
+  partition", and a volume with nothing behind it at all fits the first
+  description too.** Reported as "why is there are 2 unmounted disk": the
+  drive list shows every volume with no drive letter unless its filesystem
+  reads as NTFS/FAT32/exFAT/ReFS, and on the owner's machine two names
+  mapped to `\Device\VeraCryptVolumeT`/`U` - volumes dismounted earlier,
+  which Windows' volume enumeration (`FindFirstVolumeW`, `mountvol`) goes on
+  listing until a restart. `GetVolumeInformationW` fails for them with
+  "path not found", so the filesystem name came back empty and they passed
+  the allowlist as if they were ext4. `GetDriveTypeW` tells the two apart:
+  `DRIVE_NO_ROOT_DIR` for a dead name, fixed/removable for a partition
+  Windows cannot read (`volume_has_no_device` in `core/drives.rs`). Two
+  habits: when a filter is "everything except the kinds I recognise", ask
+  what a *failed* lookup falls under; and `QueryDosDeviceW` on a volume
+  name says in one call what driver owns it, which named the cause here
+  before any code was read closely. `Get-Volume`/`Win32_Volume` do not list
+  such names at all, so they cannot be used to reproduce what the app sees -
+  enumerate with `FindFirstVolumeW` or `mountvol`.
+
 ## Build & release workflow
 
 CI/CD runs on the **Forgejo** instance that hosts this repo (`git.zacx.net`), not

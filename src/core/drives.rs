@@ -19,7 +19,7 @@ use windows::Win32::System::Ioctl::*;
 use windows::Win32::System::Ioctl::{
     DISK_GEOMETRY, GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_DRIVE_GEOMETRY,
 };
-use windows::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_REMOVABLE};
+use windows::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_NO_ROOT_DIR, DRIVE_REMOVABLE};
 use windows::core::PCWSTR;
 
 // The drive list as last enumerated. Enumerating asks every volume for its
@@ -560,6 +560,9 @@ fn get_drive_infos_internal() -> Vec<DriveInfo> {
     // default on most large USB drives/SD cards) are just as readable via
     // normal file APIs and were being wrongly treated as unsupported too.
     drives.extend(list_unmounted_volumes().into_iter().filter_map(|raw| {
+        if volume_has_no_device(&raw.device_path) {
+            return None;
+        }
         let fs_name = volume_filesystem_name(&raw.device_path).unwrap_or_default();
         let fs_upper = fs_name.to_ascii_uppercase();
         if matches!(fs_upper.as_str(), "NTFS" | "FAT32" | "EXFAT" | "REFS") {
@@ -687,6 +690,19 @@ fn volume_display_name(volume_name: &str) -> String {
     "Raw Volume".to_string()
 }
 
+/// A volume name Windows still lists although nothing is behind it any more -
+/// what VeraCrypt and other virtual-disk tools leave after a dismount, until
+/// the next restart. A partition Windows merely cannot read (ext4, a raw ISO
+/// stick) still reports as a fixed or removable drive, so it is not caught.
+fn volume_has_no_device(volume_name: &str) -> bool {
+    let normalized = normalize_volume_name(volume_name);
+    let wide: Vec<u16> = OsString::from(&normalized)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) == DRIVE_NO_ROOT_DIR }
+}
+
 fn volume_filesystem_name(volume_name: &str) -> Option<String> {
     let normalized = normalize_volume_name(volume_name);
     let wide: Vec<u16> = OsString::from(&normalized)
@@ -734,6 +750,16 @@ fn normalize_volume_name(volume_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::physical_drive_index_from_path;
+    use super::volume_has_no_device;
+
+    #[test]
+    fn a_volume_name_with_nothing_behind_it_is_recognised() {
+        assert!(volume_has_no_device(
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\"
+        ));
+        let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        assert!(!volume_has_no_device(&system_drive));
+    }
 
     #[test]
     fn the_drive_list_fills_in_behind_a_call_that_does_not_wait() {
