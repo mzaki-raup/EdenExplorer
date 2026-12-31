@@ -521,6 +521,7 @@ anything still planned is in [ROADMAP.md](ROADMAP.md).
 - [x] **Native file/folder pickers stay attached to the main window** - every Browse/Export/Import dialog is parented to EdenExplorer, so it can't hide behind the app or be lost behind other windows
 - [x] **Easier window resizing** - a wider, DPI-scaled grab area along the window edges, matching the resize border size of standard Windows windows
 - [x] **No duplicate raw drives** - a physical disk that already has a lettered drive is no longer listed a second time as a raw/unmounted drive
+- [x] **No phantom unmounted drives** - a volume name Windows keeps listing after a VeraCrypt or other virtual disk is dismounted is no longer shown as an "(unmounted)" drive
 - [x] **Shortcuts page in Settings** - a Shortcuts category (between Tags and Advanced) lists every keyboard and mouse shortcut in the app, grouped into Tabs, Navigation, Files & Selection, Mouse, and Window, with each key combination drawn as keycaps
 - [x] **Show/hide sidebar sections** - Settings > General > Sidebar Sections lets you hide Favorites, Tags, Saved Searches, Recent, and Shared Network from the sidebar (Places and Storage are always shown)
 - [x] **Reset Data** - Settings > Advanced > Reset Data can clear Favorites, Custom Context Menu, Custom Themes, Send To, Tab Groups, or Tags on their own, each with a confirmation that explains exactly what will be removed
